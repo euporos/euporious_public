@@ -1,7 +1,6 @@
 (ns euporious.family-test
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [com.biffweb.experimental.auth :as biff-auth]
             [euporious.family :as family]
             [euporious.family.tapes :as tapes]
             [euporious.sites :as sites]))
@@ -13,26 +12,38 @@
   (is (= #{"x@y.de"} (sites/allowed-emails {:family/emails "x@y.de"} :family/emails)))
   (is (= #{"z@y.de"} (sites/allowed-emails {} #{"z@y.de"}))))
 
-(defn- auth-route
-  "The [\"/auth\" data & children] route, unwrapped from the no-recaptcha wrapper."
-  [module]
-  (let [[path _ & children :as route] (first (:routes module))]
-    (if (= "" path) (ffirst children) route)))
+(defn- route-paths
+  "All full paths in a Reitit route tree."
+  [routes]
+  (letfn [(walk [prefix x]
+            (cond
+              (and (vector? x) (string? (first x)))
+              (let [path     (str prefix (first x))
+                    children (remove map? (rest x))]
+                (if (some sequential? children)
+                  (mapcat #(walk path %) children)
+                  [path]))
+              (sequential? x) (mapcat #(walk prefix %) x)))]
+    (set (walk "" routes))))
 
 (deftest auth-module-test
   (let [module (sites/auth-module (:auth family/site))]
-    (testing "reCAPTCHA hidden on the family site's auth routes"
-      (is (= "" (ffirst (:routes module)))))
-    (testing "verify-code replaced by the 10-minute handler"
-      (let [verify (some #(when (= "/verify-code" (first %)) %) (drop 2 (auth-route module)))]
-        (is (some? verify))
-        (is (fn? (get-in verify [1 :post])))
-        (is (not= biff-auth/verify-code-handler (get-in verify [1 :post]))))))
-  (testing "other sites keep Biff's routes untouched"
-    (let [module (sites/auth-module {:emails #{"a@b.de"}})
-          verify (some #(when (= "/verify-code" (first %)) %) (drop 2 (auth-route module)))]
-      (is (= "/auth" (ffirst (:routes module))))
-      (is (= biff-auth/verify-code-handler (get-in verify [1 :post]))))))
+    (testing "biff.authenticate's routes, without its default sign-in page"
+      (is (= #{"/_biff/auth/send-code" "/_biff/auth/verify-code" "/_biff/auth/signout"}
+             (route-paths (:routes module)))))
+    (testing "only :routes -- never :biff.ring/routes, which biff.ring would serve on every host"
+      (is (= [:routes] (keys module))))))
+
+(deftest captcha-setting-test
+  (let [seen     (fn [recaptcha? ctx]
+                   ((sites/wrap-captcha-setting :biff.auth/skip-captcha recaptcha?) ctx))
+        keys-set {:biff.auth/recaptcha-secret "s" :biff.auth/recaptcha-site-key "k"}]
+    (testing "sites with :recaptcha? false never ask for a captcha"
+      (is (true? (seen false keys-set))))
+    (testing "other sites do, once both keys are configured"
+      (is (nil? (seen true keys-set)))
+      (is (true? (seen true {})))
+      (is (true? (seen true {:biff.auth/recaptcha-site-key "k"}))))))
 
 (deftest formatting-test
   (is (= "3:04" (family/fmt-time 184.68)))
@@ -94,7 +105,7 @@
                                     :request-method :get :uri "/robots.txt"}))))
       (is (= 200 (:status (handler {:headers {"host" "family.localhost:8080"} :scheme :http
                                     :euporious/dev-hosts? true
-                                    :biff.middleware/cookie-secret "AAAAAAAAAAAAAAAAAAAAAA=="
+                                    :biff.ring/cookie-secret "AAAAAAAAAAAAAAAAAAAAAA=="
                                     :request-method :get :uri "/robots.txt"})))))))
 
 (deftest protokoll-admin-only-test

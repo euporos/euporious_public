@@ -8,7 +8,7 @@
 
 (defn fake-handlers [sites]
   (into {} (for [{:keys [id]} sites]
-             [id (fn [req] {:status 200 :body [id (:biff/base-url req)]})])))
+             [id (fn [req] {:status 200 :body [id (:euporious/base-url req)]})])))
 
 (defn request [host & {:as extra}]
   (merge {:scheme :https :headers {"host" host}} extra))
@@ -54,7 +54,16 @@
         (is (= {:uid 7 :site :a} (:session (login {:site {:id :a} :session {}}))))))))
 
 (deftest all-modules
-  (let [m1 {:routes ["/1"]} m2 {:tasks [:t]}
+  (let [m1 {:routes ["/1"]} m2 {:biff.background/tasks [:t]}
         mods (sites/all-modules [m2] [{:modules [m1]} {:modules [m1] :auth {:emails #{}}}])]
-    (is (= 1 (count (filter #{m1} mods))) "shared modules appear once")
-    (is (= 1 (count (filter :schema mods))) "one auth schema, however many auth sites")))
+    (is (= [m2 m1] mods) "shared modules appear once; auth routes are not global modules")))
+
+(deftest site-error
+  (let [boom (fn [_] (throw (AssertionError. "boom")))]
+    (testing "the site's own error page"
+      (is (= :site (:body ((sites/wrap-site-error boom {:on-error (fn [_] {:body :site})}) {})))))
+    (testing "else the request's :biff.ring/on-error, with status 500"
+      (is (= 500 (:body ((sites/wrap-site-error boom {})
+                         {:biff.ring/on-error (fn [ctx] {:body (:status ctx)})})))))
+    (testing "without either the error propagates"
+      (is (thrown? AssertionError ((sites/wrap-site-error boom {}) {}))))))
