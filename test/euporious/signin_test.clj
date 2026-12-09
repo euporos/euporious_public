@@ -1,105 +1,19 @@
 (ns euporious.signin-test
   "Sign-in end to end, through the real site handlers and biff.authenticate,
-  against an in-memory XTDB node. Mails are captured instead of sent."
+  against an in-memory XTDB node."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [com.biffweb.xtdb :as biff.xtdb]
-            [euporious.email :as email]
             [euporious.family :as family]
-            [euporious.secrets :as secrets]
             [euporious.settings :as settings]
+            [euporious.site-client :refer [*ctx* client family-host last-code-for location
+                                           ots-host request send-code sent session
+                                           session-token store token user-id verify-code
+                                           with-system]]
             [euporious.sites :as sites]
-            [ring.middleware.session.cookie :as cookie]
-            [ring.middleware.session.store :as session-store])
-  (:import [java.util Base64]))
+            [ring.middleware.session.store :as session-store]))
 
-(def cookie-secret "AAAAAAAAAAAAAAAAAAAAAA==")
-(def store (cookie/cookie-store {:key (.decode (Base64/getDecoder) ^String cookie-secret)}))
-
-(def family-host "family.olivermotz.net")
-(def ots-host "ots.olivermotz.net")
-
-(def ^:dynamic *ctx* nil)
-(def ^:dynamic *handler* nil)
-(def sent (atom []))
-
-(use-fixtures :once
-  (fn [run]
-    (let [xtdb (biff.xtdb/module)
-          ctx  ((:biff.core/start xtdb) {:biff.xtdb/storage       :memory
-                                         :biff.xtdb/log           :memory
-                                         :biff.ring/cookie-secret cookie-secret
-                                         :family/emails           "oma@example.de, opa@example.de"})]
-      (try
-        (binding [*ctx*     ctx
-                  *handler* (sites/handler [family/site secrets/site])]
-          (with-redefs [email/send-email (fn [_ctx opts] (swap! sent conj opts) true)]
-            (run)))
-        (finally ((:biff.core/stop xtdb) ctx))))))
-
-;;; A minimal browser: one cookie jar (a single session cookie) per client.
-
-(defn client [] (atom nil))
-
-(defn header
-  "Response header by name, whatever its case."
-  [resp header-name]
-  (some (fn [[k v]] (when (= header-name (str/lower-case k)) v))
-        (:headers resp)))
-
-(defn request
-  "Sends a request as `client`. Parameters go into the query string; POSTs carry
-  the anti-forgery token of the client's session in the x-csrf-token header."
-  [client method host uri & {:keys [params token headers]}]
-  (let [resp (*handler*
-              (merge *ctx*
-                     {:request-method method
-                      :scheme         :https
-                      :uri            uri
-                      :query-string   (some->> params
-                                               (map (fn [[k v]]
-                                                      (str (name k) "="
-                                                           (java.net.URLEncoder/encode (str v) "UTF-8"))))
-                                               (str/join "&"))
-                      :headers        (cond-> (merge {"host" host} headers)
-                                        @client (assoc "cookie" @client)
-                                        token   (assoc "x-csrf-token" token))}))]
-    (when-some [set-cookie (first (header resp "set-cookie"))]
-      (reset! client (first (str/split set-cookie #";"))))
-    resp))
-
-(defn session
-  "The decrypted session of `client`."
-  [client]
-  (when-some [c @client]
-    (session-store/read-session store (java.net.URLDecoder/decode (subs c (count "ring-session=")) "UTF-8"))))
-
-(defn token
-  "Loads `uri` and returns the anti-forgery token of the form on it."
-  [client host uri]
-  (second (re-find #"name=\"__anti-forgery-token\" value=\"([^\"]+)\""
-                   (:body (request client :get host uri)))))
-
-(defn location [resp] (header resp "location"))
-
-(defn send-code [client host email]
-  (request client :post host "/_biff/auth/send-code"
-           :token (token client host (if (= host family-host) "/" "/signin"))
-           :params {:email email}))
-
-(defn verify-code [client host email code]
-  (request client :post host "/_biff/auth/verify-code"
-           :token (:ring.middleware.anti-forgery/anti-forgery-token (session client))
-           :params {:email email :code code}))
-
-(defn last-code-for [email]
-  (:code (last (filter #(= email (:to %)) @sent))))
-
-(defn user-id [email]
-  (-> (biff.xtdb/q *ctx* {:select [:xt/id] :from [:user] :where [:= :user/email email]})
-      first :xt/id))
-
-;;; Tests ----------------------------------------------------------------------
+(use-fixtures :once with-system)
 
 (deftest family-signin-test
   (let [c (client)]
@@ -147,7 +61,7 @@
         (is (= 1 (count (biff.xtdb/q *ctx* {:select [:xt/id] :from [:user]
                                             :where [:= :user/email "oma@example.de"]}))))))
     (testing "sign-out"
-      (request c :post family-host "/_biff/auth/signout" :token (:ring.middleware.anti-forgery/anti-forgery-token (session c)))
+      (request c :post family-host "/_biff/auth/signout" :token (session-token c))
       (is (nil? (:uid (session c))))
       (is (= 303 (:status (request c :get family-host "/kassette/01")))))))
 
