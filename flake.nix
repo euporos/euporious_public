@@ -10,20 +10,29 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        # XTDB 2.1 needs Java < 25. Pinned here so that local runs and the
+        # uberjar build on the server (`nix develop --command clj -M:dev
+        # uberjar`) do not depend on whatever JDK the system happens to have.
+        jdk = pkgs.jdk21;
+        clojure = pkgs.clojure.override { inherit jdk; };
       in
       {
         devShells.default = pkgs.mkShell {
           buildInputs = [
+            jdk
+            clojure
+            # The css task only uses this binary if its version equals
+            # :biff.tasks/tailwind-version in resources/config.edn.
             pkgs.tailwindcss_4
             pkgs.pnpm
           ];
 
           shellHook = ''
-            # Store project root
-            export PROJECT_ROOT="$(pwd)"
-
-            # Set tomato-colored prompt with relative paths
-            export PS1='\[\033[38;2;255;99;71m\]euporious\[\033[0m\]:''${PWD#$PROJECT_ROOT}\$ '
+            # Tomato-colored prompt: <repo_name>:path/relative/to/repo/root
+            __euporious_root="$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null || pwd)"
+            __euporious_name="$(${pkgs.coreutils}/bin/basename "$__euporious_root")"
+            __euporious_rel() { ${pkgs.coreutils}/bin/realpath --relative-to="$__euporious_root" "$PWD"; }
+            export PS1='\[\033[38;2;255;99;71m\]'"$__euporious_name"':$(__euporious_rel)\[\033[0m\]\$ '
 
             echo "🌶️  Euporious development environment loaded"
             echo "Tailwind 4 CLI available: $(tailwindcss --help > /dev/null 2>&1 && echo "✓" || echo "✗")"
