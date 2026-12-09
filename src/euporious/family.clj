@@ -12,7 +12,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.tools.logging :as log]
-            [com.biffweb.experimental :as biffx]
+            [com.biffweb.xtdb :as biff.xtdb]
             [euporious.family.tapes :as tapes]
             [euporious.settings :as settings]
             [euporious.ui :as ui]
@@ -73,9 +73,9 @@
 
 ;;; Users and the access log ---------------------------------------------------
 
-(defn user-email [{:keys [biff/node session]}]
+(defn user-email [{:keys [session] :as ctx}]
   (when-some [uid (:uid session)]
-    (-> (biffx/q node {:select [:user/email] :from :user :where [:= :xt/id uid]})
+    (-> (biff.xtdb/q ctx {:select [:user/email] :from [:user] :where [:= :xt/id uid]})
         first
         :user/email)))
 
@@ -87,7 +87,7 @@
   playback makes are deliberately not logged. Never fails the request."
   [{:keys [session] :as ctx} tape-id action]
   (try
-    (biffx/submit-tx ctx
+    (biff.xtdb/submit-tx ctx
       [[:put-docs :family-access
         {:xt/id                 (random-uuid)
          :family-access/user    (:uid session)
@@ -97,15 +97,6 @@
          :family-access/at      (tick/zoned-date-time)}]])
     (catch Exception e
       (log/error e "family: could not write access log entry"))))
-
-(def schema
-  {:family-access [:map {:closed true}
-                   [:xt/id                :uuid]
-                   [:family-access/user   :uuid]
-                   [:family-access/email  :string]
-                   [:family-access/tape   :string]
-                   [:family-access/action [:enum "view" "download"]]
-                   [:family-access/at     [:fn tick/zoned-date-time?]]]})
 
 ;;; Page frame -----------------------------------------------------------------
 
@@ -129,7 +120,7 @@
      (when signed-in?
        [:nav
         (when admin? [:a {:href "/protokoll"} "Protokoll"])
-        (form {:action "/auth/signout" :class "inline"}
+        (form {:action "/_biff/auth/signout" :class "inline"}
           [:button.linkish {:type "submit"} "Abmelden"])])]
     (into [:main] body)]])
 
@@ -155,7 +146,6 @@
    "send-failed"    "Die E-Mail konnte nicht verschickt werden. Bitte versuch es später noch einmal."
    "invalid-code"   (str "Der Code stimmt nicht oder ist abgelaufen (er gilt " code-minutes
                          " Minuten, höchstens drei Versuche). Fordere einfach einen neuen an.")
-   "invalid-link"   "Der Link ist ungültig oder abgelaufen. Fordere einfach einen neuen Code an."
    "not-signed-in"  "Bitte melde dich zuerst an."})
 
 (defn error-alert [{:keys [params]}]
@@ -170,9 +160,8 @@
           [:section.narrow
            [:h1 "Unsere Familienvideos"]
            [:p.lede "Die alten VHS-Kassetten, digitalisiert – zum Anschauen und Herunterladen."]
-           (form {:action "/auth/send-code"
-                       :hidden {:on-error "/"}
-                       :class  "stack"}
+           (form {:action "/_biff/auth/send-code"
+                  :class  "stack"}
              [:label {:for "email"} "Deine E-Mail-Adresse"]
              [:input#email (cond-> {:name "email" :type "email" :autocomplete "email"
                                     :required true :inputmode "email" :autofocus true}
@@ -182,25 +171,28 @@
            [:p.hint "Du bekommst einen 6-stelligen Code per E-Mail. Danach bleibst du auf "
             "diesem Gerät ein Jahr lang angemeldet."]]))
 
-(defn enter-code-page [{:keys [params] :as ctx}]
-  (let [email (:email params)]
+(defn enter-code-page
+  "Second step: Biff redirects to /?sent-to=<email> once the code is out (and
+  again with error=invalid-code after a wrong one)."
+  [{:keys [params] :as ctx}]
+  (let [email (:sent-to params)]
     (render {:title "Code eingeben" :body-class "signin"}
             [:section.narrow
              [:h1 "Code eingeben"]
              [:p.lede "Wir haben dir einen Code an " [:strong email] " geschickt. "
               "Er gilt " code-minutes " Minuten."]
-             (form {:action "/auth/verify-code"
-                         :hidden {:email email}
-                         :class  "stack"}
+             (form {:action "/_biff/auth/verify-code"
+                    :hidden {:email email}
+                    :class  "stack"}
                [:label {:for "code"} "6-stelliger Code"]
                [:input#code.code {:name "code" :type "text" :inputmode "numeric"
                                   :autocomplete "one-time-code" :pattern "[0-9]{6}"
                                   :maxlength 6 :required true :autofocus true}]
                [:button {:type "submit"} "Anmelden"])
              (error-alert ctx)
-             (form {:action "/auth/send-code"
-                         :hidden {:email email :on-error "/"}
-                         :class  "inline"}
+             (form {:action "/_biff/auth/send-code"
+                    :hidden {:email email}
+                    :class  "inline"}
                [:p.hint "Keine E-Mail bekommen? Schau auch im Spam-Ordner nach, oder "
                 [:button.linkish {:type "submit"} "schick mir einen neuen Code"] "."])])))
 
@@ -221,21 +213,6 @@
                  [:p {:style {:font-size "2rem" :letter-spacing "0.15em" :font-weight "bold"}} code]
                  [:p "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten."]
                  [:p "Wenn du keinen Code angefordert hast, kannst du diese E-Mail einfach ignorieren."]]])}))
-
-(defn signin-link-email [{:keys [to url]}]
-  {:to      to
-   :subject "Dein Anmeldelink für die Familienvideos"
-   :text    (str "Hallo,\n\nmit diesem Link meldest du dich bei den Familienvideos an:\n\n"
-                 url "\n\nEr gilt eine Stunde. Wenn du ihn nicht angefordert hast, "
-                 "kannst du diese E-Mail einfach ignorieren.")
-   :html    (rum/render-static-markup
-             [:html
-              [:body
-               [:p "Hallo,"]
-               [:p "mit diesem Link meldest du dich bei den Familienvideos an:"]
-               [:p [:a {:href url} "Jetzt anmelden"]]
-               [:p "Er gilt eine Stunde. Wenn du ihn nicht angefordert hast, "
-                "kannst du diese E-Mail einfach ignorieren."]]])})
 
 ;;; Tapes ----------------------------------------------------------------------
 
@@ -384,14 +361,14 @@
 
 ;;; Access log page (admin only) -------------------------------------------------
 
-(defn protokoll-page [{:keys [biff/node] :as ctx}]
+(defn protokoll-page [ctx]
   (if-not (admin? ctx)
     (on-error (assoc ctx :status 404))
-    (let [entries (biffx/q node {:select   [:family-access/email :family-access/tape
-                                            :family-access/action :family-access/at]
-                                 :from     :family-access
-                                 :order-by [[:family-access/at :desc]]
-                                 :limit    500})
+    (let [entries (biff.xtdb/q ctx {:select   [:family-access/email :family-access/tape
+                                               :family-access/action :family-access/at]
+                                    :from     [:family-access]
+                                    :order-by [[:family-access/at :desc]]
+                                    :limit    500})
           by-email (->> entries
                         (group-by :family-access/email)
                         (sort-by (comp - count val)))]
@@ -430,19 +407,18 @@
       (handler ctx)
       {:status 403 :headers {"content-type" "text/plain"} :body "Forbidden"})))
 
-(defn home [{:keys [session] :as ctx}]
-  (if (some? (:uid session))
-    (tape-list-page ctx)
-    (signin-page ctx)))
+(defn home [{:keys [session params] :as ctx}]
+  (cond
+    (some? (:uid session))        (tape-list-page ctx)
+    (not-empty (:sent-to params)) (enter-code-page ctx)
+    :else                         (signin-page ctx)))
 
 (defn robots [_]
   {:status 200 :headers {"content-type" "text/plain"} :body "User-agent: *\nDisallow: /\n"})
 
 (def module
-  {:schema schema
-   :routes [["/"            {:get home}]
+  {:routes [["/"            {:get home}]
             ["/robots.txt"  {:get robots}]
-            ["/verify-code" {:get enter-code-page}]
             ["" {:middleware [wrap-signed-in]}
              ["/kassette/:id" {:get tape-page}]
              ["/protokoll"    {:get protokoll-page}]]
@@ -455,13 +431,13 @@
    :hosts           #{"family.olivermotz.net"}
    :dev-hosts       #{"family.localhost"}
    :modules         [module]
-   :auth            {:emails                      :family/emails
-                     :recaptcha?                  false
-                     :code-minutes                code-minutes
-                     :biff.auth/app-path          "/"
-                     :biff.auth/invalid-link-path "/?error=invalid-link"}
-   :email-templates {:signin-code signin-code-email
-                     :signin-link signin-link-email}
+   :auth            {:emails                :family/emails
+                     :recaptcha?            false
+                     :code-minutes          code-minutes
+                     :biff.auth/app-path    "/"
+                     ;; the sign-in page is the home page, see `home`
+                     :biff.auth/signin-page "/"}
+   :email-templates {:signin-code signin-code-email}
    :on-error        on-error
    :headers         {"X-Robots-Tag"            "noindex, nofollow"
                      "Referrer-Policy"         "no-referrer"

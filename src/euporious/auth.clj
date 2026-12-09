@@ -1,102 +1,59 @@
 (ns euporious.auth
-  "Per-site adjustments to Biff's email auth (com.biffweb.experimental.auth).
+  "What biff.authenticate leaves to the application: looking users up, creating
+  them, and the checks our sites add on top (see `euporious.sites/auth-module`)."
+  (:require [clojure.tools.logging :as log]
+            [com.biffweb.authenticate :as biff.auth]
+            [com.biffweb.xtdb :as biff.xtdb]
+            [tick.core :as tick]))
 
-  - `verify-code-handler`: Biff's handler with the code lifetime as a parameter
-    (Biff hard-codes 3 minutes, too short for older relatives).
-  - `wrap-no-recaptcha`: Biff checks reCAPTCHA whenever :recaptcha/secret-key is
-    set, which is process-wide. This hides the key from one site's auth routes."
-  (:require [com.biffweb :as biff]
-            [com.biffweb.experimental :as biffx]
-            [com.biffweb.experimental.auth :as biff-auth]
-            [tick.core :as tick])
-  (:import [java.util UUID]))
+(defn email-valid?
+  "biff.authenticate's default check (not part of its public API)."
+  [_ctx email]
+  (boolean (and (string? email)
+                (re-matches #".+@.+\..+" email)
+                (not (re-find #"\s" email)))))
 
-(def max-failed-attempts 3)
+(defn get-user-id
+  ":biff.auth/get-user-id -- `email` arrives normalized (trimmed, lower case)."
+  [ctx email]
+  (-> (biff.xtdb/q ctx {:select [:xt/id] :from [:user] :where [:= :user/email email]})
+      first
+      :xt/id))
 
-(defn- uuid-from [s]
-  (UUID/nameUUIDFromBytes (.getBytes s)))
+(defn create-user
+  ":biff.auth/create-user. Runs synchronously and returns the id that goes into
+  the session. The upsert on :user/email asserts uniqueness inside the
+  transaction, so of two concurrent first sign-ins one transaction fails; both
+  then read the id of the one user that exists."
+  [ctx {:keys [email]}]
+  (try
+    (biff.xtdb/execute-tx ctx [[:biff/upsert :user [:user/email]
+                                {:user/email     email
+                                 :biff/on-insert {:user/joined-at (tick/zoned-date-time)}}]])
+    (catch Exception e
+      (log/warn e "create-user: transaction failed, looking the user up instead")))
+  (get-user-id ctx email))
 
-(defn verify-code-handler
-  "Copy of biff-auth/verify-code-handler (Biff cbc0be3) with a configurable
-  lifetime. Keep in sync when bumping Biff."
-  [code-minutes]
-  (fn [{:keys [biff.auth/app-path
-               biff.auth/new-user-tx
-               biff.auth/get-user-id
-               biff/node
-               params
-               session]
-        :as   ctx}]
-    (let [email            (biff/normalize-email (:email params))
-          code-id          (uuid-from email)
+;; Users are never deleted, so a uid that was found once stays valid.
+(defonce ^:private known-users (atom #{}))
 
-          [{:biff.auth.code/keys [code created-at failed-attempts]}]
-          (biffx/q node
-                   {:select [:biff.auth.code/code
-                             :biff.auth.code/created-at
-                             :biff.auth.code/failed-attempts]
-                    :from 'biff.auth/code
-                    :where [:= :xt/id code-id]})
+(defn user-exists? [ctx uid]
+  (or (contains? @known-users uid)
+      (if (seq (biff.xtdb/q ctx {:select [:xt/id] :from [:user] :where [:= :xt/id uid]}))
+        (do (swap! known-users conj uid) true)
+        false)))
 
-          success          (and (biff-auth/passed-recaptcha? ctx)
-                                (some? code)
-                                (< failed-attempts max-failed-attempts)
-                                (< (tick/between created-at (tick/zoned-date-time) :minutes)
-                                   code-minutes)
-                                (= (:code params) code))
-          existing-user-id (when success (get-user-id node email))
-          user-tx          (when (and success (not existing-user-id))
-                             (new-user-tx ctx email))
-          ;; Biff looks the new user up again after the tx, which can miss the
-          ;; just-written doc: the first sign-in then ends up without :uid.
-          ;; Take the id from the new user doc instead.
-          new-user-id      (some (fn [[op _table doc]]
-                                   (when (= :put-docs op) (:xt/id doc)))
-                                 user-tx)
-          tx               (cond
-                             success
-                             (concat [[:delete-docs :biff.auth/code code-id]]
-                                     user-tx)
+(defn wrap-existing-user
+  "Treats a session whose :uid has no user document as signed out. Pages only
+  check `(some? (:uid session))`, so without this a session cookie would outlive
+  its user: e.g. cookies from before a database reset, should the
+  COOKIE_SECRET rotation that goes with one ever be forgotten."
+  [handler]
+  (fn [{:keys [session] :as req}]
+    (handler (if (and (some? (:uid session))
+                      (not (user-exists? req (:uid session))))
+               (update req :session dissoc :uid)
+               req))))
 
-                             (and (some? code)
-                                  (< failed-attempts max-failed-attempts))
-                             [{:update 'biff.auth/code
-                               :set {:biff.auth.code/failed-attempts
-                                     [:+ :biff.auth.code/failed-attempts 1]}
-                               :where [:= :xt/id code-id]}])]
-      (biffx/submit-tx ctx tx)
-      (if success
-        {:status  303
-         :headers {"location" app-path}
-         :session (assoc session :uid (or existing-user-id
-                                          new-user-id
-                                          (get-user-id node email)))}
-        {:status  303
-         :headers {"location" (str "/verify-code?error=invalid-code&email=" email)}}))))
-
-(defn wrap-no-recaptcha [handler]
-  (fn [{:keys [biff/secret] :as ctx}]
-    (handler (assoc ctx
-                    ::no-recaptcha true   ; euporious.email/send-email reads this
-                    :biff/secret (fn [k]
-                                   (when-not (= k :recaptcha/secret-key)
-                                     (secret k)))))))
-
-(defn replace-verify-code
-  "Swaps Biff's POST /auth/verify-code handler in the auth module's routes.
-  Throws if the route is not where it is expected, so a Biff upgrade that
-  reshapes the routes cannot silently bring back the 3-minute default."
-  [routes code-minutes]
-  (let [replaced (volatile! 0)
-        routes   (mapv (fn [[path data & children]]
-                         (into [path data]
-                               (map (fn [[child-path :as child]]
-                                      (if (= "/verify-code" child-path)
-                                        (do (vswap! replaced inc)
-                                            ["/verify-code" {:post (verify-code-handler code-minutes)}])
-                                        child)))
-                               children))
-                       routes)]
-    (when-not (= 1 @replaced)
-      (throw (ex-info "Biff auth routes changed: /verify-code not found" {:routes routes})))
-    routes))
+(defn recaptcha-configured? [ctx]
+  (boolean ((:biff.auth/captcha-configured? biff.auth/recaptcha-config) ctx)))

@@ -7,32 +7,14 @@
            [jakarta.mail.internet InternetAddress MimeBodyPart MimeMessage MimeMultipart]
            [java.util Properties]))
 
-(defn signin-link [{:keys [to url user-exists]}]
-  (let [[subject action action-infinitive] (if user-exists
-                           [(str "Anmelden bei " settings/app-name) "anmelden" "anzumelden"]
-                           [(str "Registrieren für " settings/app-name) "registrieren" "zu registrieren"])]
-    {:to to
-     :subject subject
-     :html (rum/render-static-markup
-            [:html
-             [:body
-              [:p "Wir haben eine Anfrage erhalten, sich " action-infinitive " bei " settings/app-name
-               " mit dieser E-Mail-Adresse. Klicken Sie auf diesen Link, um sich " action-infinitive ":"]
-              [:p [:a {:href url :target "_blank"} "Hier klicken, um sich " action-infinitive "."]]
-              [:p "Dieser Link läuft in einer Stunde ab. "
-               "Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren."]]])
-     :text (str "Wir haben eine Anfrage erhalten, sich " action-infinitive " bei " settings/app-name
-                " mit dieser E-Mail-Adresse. Klicken Sie auf diesen Link, um sich " action-infinitive ":\n"
-                "\n"
-                url "\n"
-                "\n"
-                "Dieser Link läuft in einer Stunde ab. Falls Sie diesen Link nicht angefordert haben, "
-                "können Sie diese E-Mail ignorieren.")}))
-
-(defn signin-code [{:keys [to code user-exists]}]
-  (let [[subject action action-infinitive] (if user-exists
-                           [(str "Anmelden bei " settings/app-name) "anmelden" "anzumelden"]
-                           [(str "Registrieren für " settings/app-name) "registrieren" "zu registrieren"])]
+(defn signin-code
+  "Default sign-in mail. `user-exists` only changes the wording (sign in vs.
+  register); `code-minutes` is the site's code lifetime."
+  [{:keys [to code user-exists code-minutes]}]
+  (let [[subject action-infinitive] (if user-exists
+                                      [(str "Anmelden bei " settings/app-name) "anzumelden"]
+                                      [(str "Registrieren für " settings/app-name) "zu registrieren"])
+        expiry (str "Dieser Code läuft in " code-minutes " Minuten ab. ")]
     {:to to
      :subject subject
      :html (rum/render-static-markup
@@ -42,14 +24,14 @@
                " mit dieser E-Mail-Adresse. Geben Sie den folgenden Code ein, um sich " action-infinitive ":"]
               [:p {:style {:font-size "2rem"}} code]
               [:p
-               "Dieser Code läuft in drei Minuten ab. "
+               expiry
                "Falls Sie diesen Code nicht angefordert haben, können Sie diese E-Mail ignorieren."]]])
      :text (str "Wir haben eine Anfrage erhalten, sich " action-infinitive " bei " settings/app-name
                 " mit dieser E-Mail-Adresse. Geben Sie den folgenden Code ein, um sich " action-infinitive ":\n"
                 "\n"
                 code "\n"
                 "\n"
-                "Dieser Code läuft in drei Minuten ab. Falls Sie diesen Code nicht angefordert haben, "
+                expiry "Falls Sie diesen Code nicht angefordert haben, "
                 "können Sie diese E-Mail ignorieren.")}))
 
 (defn incoming-secret [{:keys [to url label]}]
@@ -77,16 +59,15 @@
   [ctx k opts]
   ((or (get-in ctx [:site :email-templates k])
        (case k
-         :signin-link signin-link
          :signin-code signin-code
          :incoming-secret incoming-secret))
    opts))
 
 (defn smtp-configured?
   "True once enough SMTP settings are present to actually send. The password is
-   a #biff/secret, so it must be resolved through the `secret` fn."
-  [{:keys [smtp/host smtp/user biff/secret]}]
-  (every? some? [host user (secret :smtp/pass)]))
+   a #biff/secret (a delay), hence `force`."
+  [{:keys [smtp/host smtp/user smtp/pass]}]
+  (every? some? [host user (force pass)]))
 
 (defn- smtp-session
   "jakarta.mail Session for STARTTLS (default, port 587) or implicit TLS
@@ -94,8 +75,8 @@
    jakarta.mail (Angus) on purpose, same as euporious2: never add postal /
    com.sun.mail next to it -- two providers collide on
    META-INF/javamail.default.providers in the uberjar (NoSuchProviderException: smtp)."
-  [{:keys [smtp/host smtp/port smtp/user smtp/tls smtp/ssl biff/secret]}]
-  (let [pass  (secret :smtp/pass)
+  [{:keys [smtp/host smtp/port smtp/user smtp/pass smtp/tls smtp/ssl]}]
+  (let [pass  (force pass)
         props (doto (Properties.)
                 (.put "mail.smtp.host" host)
                 (.put "mail.smtp.port" (str port))
@@ -147,18 +128,17 @@
   (println (:text form-params))
   (println)
   (println "Um E-Mails zu versenden, anstatt sie in der Konsole auszugeben, fügen Sie Ihre"
-           "SMTP-Zugangsdaten (SMTP_HOST/USER/PASS) und reCAPTCHA-Schlüssel zu config.env hinzu.")
+           "SMTP-Zugangsdaten (SMTP_HOST/USER/PASS) zu config.env hinzu.")
   true)
 
-(defn send-email [{:keys [biff/secret recaptcha/site-key] :as ctx} opts]
+(defn send-email
+  "Sends `opts` ({:to :subject :text :html}, or {:template k ...} rendered by
+  `template`). Goes over SMTP once host, user and password are configured;
+  otherwise the mail is printed to the console (dev). Returns true on success."
+  [ctx opts]
   (let [form-params (if-some [template-key (:template opts)]
                       (template ctx template-key opts)
                       opts)]
-    ;; Real mail needs SMTP plus reCAPTCHA configured (Biff's dev
-    ;; heuristic) — or a site that opted out of reCAPTCHA: its auth routes see no
-    ;; recaptcha secret on purpose (euporious.auth/wrap-no-recaptcha).
-    (if (and (smtp-configured? ctx)
-             (or (:euporious.auth/no-recaptcha ctx)
-                 (every? some? [(secret :recaptcha/secret-key) site-key])))
+    (if (smtp-configured? ctx)
       (send-smtp ctx form-params)
       (send-console ctx form-params))))

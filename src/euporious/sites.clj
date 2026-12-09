@@ -17,13 +17,18 @@
      :headers   {\"X-Robots-Tag\" \"noindex\"}} ; optional: added to every response of the site
 
   Everything else is derived from that list: host lookup, one Reitit handler
-  per site, the per-site Biff auth module, and the global module list Biff uses
-  for schema, tasks, queues and :on-tx."
+  per site, the per-site sign-in routes (biff.authenticate), and the global
+  module list Biff uses for background tasks and :biff.core/on-tx.
+
+  Feature modules keep their routes under :routes / :api-routes. They must not
+  be renamed to :biff.ring/routes: biff.ring would then serve every route on
+  every host."
   (:require [clojure.string :as str]
             [clojure.tools.logging :as log]
-            [com.biffweb :as biff]
-            [com.biffweb.experimental.auth :as biff-auth]
+            [com.biffweb.authenticate :as biff.auth]
             [euporious.auth :as auth]
+            [euporious.email :as email]
+            [euporious.lib :as lib]
             [euporious.middleware :as mid]
             [reitit.ring.coercion :as coercion]))
 
@@ -61,26 +66,62 @@
     (parse-emails (get ctx emails))
     emails))
 
+(defn send-signin-code
+  ":biff.auth/send-email. Ignores Biff's English default subject/text and
+  renders the site's own :signin-code template from the code."
+  [ctx {:keys [to code]}]
+  (email/send-email ctx {:template     :signin-code
+                         :to           to
+                         :code         code
+                         :code-minutes (:biff.auth/code-expiry-minutes ctx)
+                         :user-exists  (some? (auth/get-user-id ctx to))}))
+
+(defn wrap-captcha-setting
+  "Decides per request whether the sign-in code form needs a captcha: not on
+  sites with :recaptcha? false, and not while the reCAPTCHA keys are missing
+  (dev). biff.authenticate refuses to run with neither a captcha nor
+  :biff.auth/skip-captcha."
+  [handler recaptcha?]
+  (fn [ctx]
+    (handler (cond-> ctx
+               (or (not recaptcha?) (not (auth/recaptcha-configured? ctx)))
+               (assoc :biff.auth/skip-captcha true)))))
+
+(def max-failed-attempts 3)
+
 (defn auth-module
-  "Biff's email auth module for one site; only allowlisted emails can sign in.
+  "Sign-in by emailed code for one site (biff.authenticate's routes under
+  /_biff/auth/); only allowlisted emails can sign in.
 
   Site-level options next to the biff.auth ones:
     :emails        set of addresses, or a config key (see `allowed-emails`)
     :recaptcha?    false to skip reCAPTCHA on this site (default true)
-    :code-minutes  lifetime of the sign-in code (Biff's default is 3)"
-  [{:keys [emails recaptcha? code-minutes] :or {recaptcha? true} :as auth}]
-  (let [module (biff-auth/module
-                (merge (dissoc auth :emails :recaptcha? :code-minutes)
-                       {:euporious.auth/code-minutes (or code-minutes 3)
-                        :biff.auth/email-validator
+    :code-minutes  lifetime of the sign-in code (default 10)
+
+  The site renders its own sign-in page at :biff.auth/signin-page (default
+  /signin): Biff redirects there with ?sent-to=<email> once the code is out,
+  and with ?error=invalid-email|captcha|send-failed|invalid-code. After
+  sign-in it redirects to :biff.auth/app-path (default /)."
+  [{:keys [emails recaptcha? code-minutes] :or {recaptcha? true code-minutes 10} :as auth}]
+  (let [options (merge biff.auth/recaptcha-config
+                       {:biff.auth/app-path    "/"
+                        :biff.auth/signin-page "/signin"}
+                       (dissoc auth :emails :recaptcha? :code-minutes)
+                       {:biff.auth/code-expiry-minutes  code-minutes
+                        :biff.auth/max-failed-attempts  max-failed-attempts
+                        :biff.auth/include-signin-page  false
+                        ;; mid/wrap-site-defaults already puts
+                        ;; ring.middleware.anti-forgery around every site route.
+                        :biff.auth/skip-csrf-protection true
+                        :biff.auth/send-email           #'send-signin-code
+                        :biff.auth/get-user-id          #'auth/get-user-id
+                        :biff.auth/create-user          #'auth/create-user
+                        :biff.auth/email-valid?
                         (fn [ctx email]
-                          (and (biff-auth/email-valid? ctx email)
-                               (contains? (allowed-emails ctx emails) email)))}))]
-    (cond-> module
-      code-minutes      (update :routes auth/replace-verify-code code-minutes)
-      (not recaptcha?)  (update :routes (fn [routes]
-                                          [["" {:middleware [auth/wrap-no-recaptcha]}
-                                            routes]])))))
+                          (and (auth/email-valid? ctx email)
+                               (contains? (allowed-emails ctx emails) email)))})]
+    {:routes [["" {:middleware [[wrap-captcha-setting recaptcha?]]}
+               (biff.auth/routes options)]]}))
 
 (defn site-modules
   "The modules whose routes a site serves (including its auth module)."
@@ -88,19 +129,12 @@
   (cond-> (vec modules)
     auth (conj (auth-module auth))))
 
-(def ^:private biff-auth-schema-module
-  (select-keys (biff-auth/module {}) [:schema]))
-
 (defn all-modules
-  "The global module list for Biff (schema, tasks, queues, :on-tx).
+  "The global module list for Biff (lifecycle, background tasks, on-tx).
   `base-modules` are modules without routes that every deployment needs.
-  The per-site auth modules all carry the same schema, so a single
-  allowlist-less instance stands in for them here; its routes are never served."
+  The per-site auth modules only carry routes, so they are not part of it."
   [base-modules sites]
-  (vec (distinct (concat base-modules
-                         (when (some :auth sites)
-                           [biff-auth-schema-module])
-                         (mapcat :modules sites)))))
+  (vec (distinct (concat base-modules (mapcat :modules sites)))))
 
 (defn wrap-site-headers [handler {:keys [headers]}]
   (if (empty? headers)
@@ -109,17 +143,19 @@
       (some-> (handler req) (update :headers merge headers)))))
 
 (defn wrap-site-error
-  "With a site :on-error, exceptions render the site's own error page (the
-  global biff on-error in wrap-base-defaults would use the shared ui frame)."
+  "Renders exceptions with the site's :on-error page, else with the request's
+  :biff.ring/on-error (the shared ui frame). Catches Throwable, which
+  biff.ring/wrap-internal-error further out does not: a failed assertion would
+  otherwise end as a plain-text 500."
   [handler {:keys [on-error]}]
-  (if-not on-error
-    handler
-    (fn [req]
-      (try
-        (handler req)
-        (catch Throwable t
-          (log/error t "Exception while handling request")
-          (on-error (assoc req :status 500 :ex t)))))))
+  (fn [req]
+    (try
+      (handler req)
+      (catch Throwable t
+        (if-some [on-error (or on-error (:biff.ring/on-error req))]
+          (do (log/error t "Exception while handling request")
+              (on-error (assoc req :status 500 :ex t)))
+          (throw t))))))
 
 (defn site-routes [site]
   (let [modules (site-modules site)]
@@ -135,8 +171,8 @@
   [sites]
   (into {}
         (for [site sites]
-          [(:id site) (-> (biff/reitit-handler {:routes   (site-routes site)
-                                                :on-error (:on-error site)})
+          [(:id site) (-> (lib/reitit-handler {:routes   (site-routes site)
+                                               :on-error (:on-error site)})
                           (wrap-site-error site)
                           (wrap-site-headers site))])))
 
@@ -148,9 +184,9 @@
 (defn handler
   "Dispatches on the Host header. Unknown hosts get a plain 404.
 
-  Also sets :biff/base-url to the requested site, so absolute URLs (e.g. the
-  sign-in links Biff puts into emails) point back to the site the user is on.
-  This is only safe because the host has to be a registered one."
+  Also sets :euporious/base-url to the requested site, so absolute URLs (the
+  OTS share links) point back to the site the user is on. This is only safe
+  because the host has to be a registered one."
   [sites]
   (let [handlers (site-handlers sites)
         index    {true  (host-index sites true)
@@ -161,6 +197,7 @@
         (if-not site
           not-found
           ((handlers (:id site))
-           (assoc req
-                  :site site
-                  :biff/base-url (str (name scheme) "://" (str/lower-case raw-host)))))))))
+           (cond-> (assoc req
+                          :site site
+                          :euporious/base-url (str (name scheme) "://" (str/lower-case raw-host)))
+             (:on-error site) (assoc :biff.ring/on-error (:on-error site)))))))))

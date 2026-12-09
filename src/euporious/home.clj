@@ -1,173 +1,108 @@
 (ns euporious.home
-  (:require [com.biffweb :as biff]
-            [euporious.middleware :as mid]
-            [euporious.ui :as ui]
-            [euporious.settings :as settings]))
+  "The sign-in page in the shared ui frame, for sites whose sign-in is
+  restricted to an allowlist (the OTS site: admin only). One page for both
+  steps: the address form, and the code form once Biff redirects back with
+  ?sent-to=<email>. The forms post to biff.authenticate's routes."
+  (:require [euporious.auth :as auth]
+            [euporious.lib :as lib]
+            [euporious.settings :as settings]
+            [euporious.ui :as ui]))
 
-(def email-disabled-notice
-  [:.alert.alert-info.mt-3
-   [:span "Bis Sie SMTP-Zugangsdaten und reCAPTCHA-Schlüssel hinzufügen, wird Ihr Anmeldelink "
-    "in der Konsole ausgegeben. Siehe config.edn."]])
+(def recaptcha-disclosure
+  [:div {:style {:font-size "0.75rem" :line-height "1rem" :color "#4b5563"}}
+   "Diese Seite ist durch reCAPTCHA geschützt. Es gelten die "
+   [:a {:href "https://policies.google.com/privacy" :target "_blank"
+        :style {:text-decoration "underline"}}
+    "Datenschutzerklärung"]
+   " und die "
+   [:a {:href "https://policies.google.com/terms" :target "_blank"
+        :style {:text-decoration "underline"}}
+    "Nutzungsbedingungen"]
+   " von Google."])
 
-(defn home-page [{:keys [recaptcha/site-key params] :as ctx}]
-  (ui/page
-   (assoc ctx ::ui/recaptcha true)
-   (biff/form
-    {:action "/auth/send-link"
-     :id "signup"
-     :hidden {:on-error "/"}}
-    (biff/recaptcha-callback "submitSignup" "signup")
-    [:h2.text-2xl.font-bold (str "Registrieren für " settings/app-name)]
-    [:.h-3]
-    [:.flex
-     [:input#email.input.input-bordered {:name "email"
-                                         :type "email"
-                                         :autocomplete "email"
-                                         :placeholder "E-Mail-Adresse eingeben"}]
-     [:.w-3]
-     [:button.btn.btn-primary.g-recaptcha
-      (merge (when site-key
-               {:data-sitekey site-key
-                :data-callback "submitSignup"})
-             {:type "submit"})
-      "Registrieren"]]
-    (when-some [error (:error params)]
-      [:<>
-       [:.h-1]
-       [:.alert.alert-error
-        [:span
-         (case error
-           "recaptcha" (str "Der reCAPTCHA-Test ist fehlgeschlagen. Versuchen Sie es erneut "
-                            "und stellen Sie sicher, dass Sie keine Skripte von Google blockieren.")
-           "invalid-email" "Ungültige E-Mail-Adresse. Versuchen Sie es mit einer anderen Adresse."
-           "send-failed" (str "Wir konnten keine E-Mail an diese Adresse senden. "
-                              "Falls das Problem weiterhin besteht, versuchen Sie eine andere Adresse.")
-           "Es ist ein Fehler aufgetreten.")]]])
-    [:.h-1]
-    [:.text-sm "Haben Sie bereits ein Konto? " [:a.link {:href "/signin"} "Anmelden"] "."]
-    [:.h-3]
-    biff/recaptcha-disclosure
-    email-disabled-notice)))
+(defn- recaptcha-callback
+  "The function reCAPTCHA (v2 invisible) calls with the token: submits the form."
+  [fn-name form-id]
+  [:script
+   {:dangerouslySetInnerHTML
+    {:__html (str "function " fn-name "(token) { "
+                  "document.getElementById('" form-id "').submit();"
+                  "}")}}])
 
-(defn link-sent [{:keys [params] :as ctx}]
-  (ui/page
-   ctx
-   [:h2.text-xl.font-bold "Prüfen Sie Ihren Posteingang"]
-   [:p "Wir haben einen Anmeldelink an " [:span.font-bold (:email params)] " gesendet."]))
+(defn- recaptcha-button-attrs [{:keys [biff.auth/recaptcha-site-key] :as ctx} callback]
+  (merge (when (auth/recaptcha-configured? ctx)
+           {:data-sitekey recaptcha-site-key
+            :data-callback callback})
+         {:type "submit"}))
 
-(defn verify-email-page [{:keys [params] :as ctx}]
-  (ui/page
-   ctx
-   [:h2.text-2xl.font-bold (str "Registrieren für " settings/app-name)]
+(def error-messages
+  {"captcha"       (str "Der reCAPTCHA-Test ist fehlgeschlagen. Versuchen Sie es erneut "
+                        "und stellen Sie sicher, dass Sie keine Skripte von Google blockieren.")
+   "invalid-email" "Ungültige E-Mail-Adresse. Versuchen Sie es mit einer anderen Adresse."
+   "send-failed"   (str "Wir konnten keine E-Mail an diese Adresse senden. "
+                        "Falls das Problem weiterhin besteht, versuchen Sie eine andere Adresse.")
+   "invalid-code"  "Ungültiger oder abgelaufener Code. Fordern Sie bei Bedarf einen neuen an."
+   "not-signed-in" "Sie müssen angemeldet sein, um diese Seite anzusehen."})
+
+(defn- error-alert [{:keys [params]}]
+  (when-some [error (:error params)]
+    [:<>
+     [:.h-1]
+     [:.alert.alert-error
+      [:span (get error-messages error "Es ist ein Fehler aufgetreten.")]]]))
+
+(defn- email-form [ctx]
+  (lib/form
+   {:action "/_biff/auth/send-code"
+    :id "signin"}
+   (recaptcha-callback "submitSignin" "signin")
+   [:h2.text-2xl.font-bold "Anmelden bei " settings/app-name]
    [:.h-3]
-   (biff/form
-    {:action "/auth/verify-link"
-     :hidden {:token (:token params)}}
-    [:div [:label {:for "email"}
-           "Es sieht so aus, als hätten Sie diesen Link auf einem anderen Gerät oder Browser geöffnet als dem, "
-           "auf dem Sie sich registriert haben. Zur Verifizierung geben Sie bitte die E-Mail-Adresse ein, mit der Sie sich registriert haben:"]]
-    [:.h-3]
-    [:.flex
-     [:input#email.input.input-bordered {:name "email" :type "email"
-                                         :placeholder "E-Mail-Adresse eingeben"}]
-     [:.w-3]
-     [:button.btn.btn-primary {:type "submit"}
-      "Anmelden"]])
-   (when-some [error (:error params)]
-     [:<>
-       [:.h-1]
-       [:.alert.alert-error
-        [:span
-         (case error
-           "incorrect-email" "Falsche E-Mail-Adresse. Versuchen Sie es erneut."
-           "Es ist ein Fehler aufgetreten.")]]])))
+   [:.flex
+    [:input#email.input.input-bordered {:name "email"
+                                        :type "email"
+                                        :autocomplete "email"
+                                        :placeholder "E-Mail-Adresse eingeben"}]
+    [:.w-3]
+    [:button.btn.btn-primary.g-recaptcha
+     (recaptcha-button-attrs ctx "submitSignin")
+     "Anmelden"]]
+   (error-alert ctx)
+   [:.h-3]
+   (when (auth/recaptcha-configured? ctx)
+     recaptcha-disclosure)))
 
-(defn signin-page [{:keys [recaptcha/site-key params] :as ctx}]
-  (ui/page
-   (assoc ctx ::ui/recaptcha true)
-   (biff/form
-    {:action "/auth/send-code"
-     :id "signin"
-     :hidden {:on-error "/signin"}}
-    (biff/recaptcha-callback "submitSignin" "signin")
-    [:h2.text-2xl.font-bold "Anmelden bei " settings/app-name]
-    [:.h-3]
-    [:.flex
-     [:input#email.input.input-bordered {:name "email"
-                                         :type "email"
-                                         :autocomplete "email"
-                                         :placeholder "E-Mail-Adresse eingeben"}]
-     [:.w-3]
-     [:button.btn.btn-primary.g-recaptcha
-      (merge (when site-key
-               {:data-sitekey site-key
-                :data-callback "submitSignin"})
-             {:type "submit"})
-      "Anmelden"]]
-    (when-some [error (:error params)]
-      [:<>
-       [:.h-1]
-       [:.alert.alert-error
-        [:span
-         (case error
-           "recaptcha" (str "Der reCAPTCHA-Test ist fehlgeschlagen. Versuchen Sie es erneut "
-                            "und stellen Sie sicher, dass Sie keine Skripte von Google blockieren.")
-           "invalid-email" "Ungültige E-Mail-Adresse. Versuchen Sie es mit einer anderen Adresse."
-           "send-failed" (str "Wir konnten keine E-Mail an diese Adresse senden. "
-                              "Falls das Problem weiterhin besteht, versuchen Sie eine andere Adresse.")
-           "invalid-link" "Ungültiger oder abgelaufener Link. Melden Sie sich an, um einen neuen Link zu erhalten."
-           "not-signed-in" "Sie müssen angemeldet sein, um diese Seite anzusehen."
-           "Es ist ein Fehler aufgetreten.")]]])
-    [:.h-1]
-    [:.text-sm "Haben Sie noch kein Konto? " [:a.link {:href "/"} "Registrieren"] "."]
-    [:.h-3]
-    biff/recaptcha-disclosure
-    email-disabled-notice)))
-
-(defn enter-code-page [{:keys [recaptcha/site-key params] :as ctx}]
-  (ui/page
-   (assoc ctx ::ui/recaptcha true)
-   (biff/form
-    {:action "/auth/verify-code"
+(defn- code-form [ctx email]
+  [:<>
+   (lib/form
+    {:action "/_biff/auth/verify-code"
      :id "code-form"
-     :hidden {:email (:email params)}}
-    (biff/recaptcha-callback "submitCode" "code-form")
+     :hidden {:email email}}
     [:div [:label {:for "code"} "Geben Sie den 6-stelligen Code ein, den wir an "
-           [:span.font-bold (:email params)] " gesendet haben"]]
+           [:span.font-bold email] " gesendet haben"]]
     [:.h-1]
     [:.flex
-     [:input#code.input.input-bordered {:name "code" :type "text"}]
+     [:input#code.input.input-bordered {:name "code" :type "text" :inputmode "numeric"
+                                        :autocomplete "one-time-code" :autofocus true}]
      [:.w-3]
-     [:button.btn.btn-primary.g-recaptcha
-      (merge (when site-key
-               {:data-sitekey site-key
-                :data-callback "submitCode"})
-             {:type "submit"})
-      "Anmelden"]])
-   (when-some [error (:error params)]
-     [:<>
-       [:.h-1]
-       [:.alert.alert-error
-        [:span
-         (case error
-           "invalid-code" "Ungültiger Code."
-           "Es ist ein Fehler aufgetreten.")]]])
+     [:button.btn.btn-primary {:type "submit"} "Anmelden"]])
+   (error-alert ctx)
    [:.h-3]
-   (biff/form
-    {:action "/auth/send-code"
+   (lib/form
+    {:action "/_biff/auth/send-code"
      :id "signin"
-     :hidden {:email (:email params)
-              :on-error "/signin"}}
-    (biff/recaptcha-callback "submitSignin" "signin")
+     :hidden {:email email}}
+    (recaptcha-callback "submitSignin" "signin")
     [:button.link.g-recaptcha
-     (merge (when site-key
-              {:data-sitekey site-key
-               :data-callback "submitSignin"})
-            {:type "submit"})
-     "Weiteren Code senden"])))
+     (recaptcha-button-attrs ctx "submitSignin")
+     "Weiteren Code senden"])])
+
+(defn signin-page [{:keys [params] :as ctx}]
+  (ui/page
+   (assoc ctx ::ui/recaptcha (auth/recaptcha-configured? ctx))
+   (if-some [email (not-empty (:sent-to params))]
+     (code-form ctx email)
+     (email-form ctx))))
 
 (def module
-  {:routes [["/link-sent"          {:get link-sent}]
-            ["/verify-link"        {:get verify-email-page}]
-            ["/signin"             {:get signin-page}]
-            ["/verify-code"        {:get enter-code-page}]]})
+  {:routes [["/signin" {:get signin-page}]]})
