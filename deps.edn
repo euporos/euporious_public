@@ -1,25 +1,41 @@
 {:paths ["src" "resources" "target/resources"]
- :deps {com.biffweb/biff    {:git/url "https://github.com/jacobobryant/biff", :git/sha "cbc0be34393813ccdf1b15711b416352135025ff"
-                             :exclusions [com.xtdb/xtdb-core
-                                          com.xtdb/xtdb-jdbc
-                                          com.xtdb/xtdb-rocksdb
-                                          org.postgresql/postgresql]}
-        ;; Pinned to a dated snapshot on purpose: a floating "2.x-SNAPSHOT"
-        ;; makes every deploy re-resolve to whatever XTDB published last, which
-        ;; broke prod once already (see CLAUDE.md, "XTDB snapshot pin").
-        com.xtdb/xtdb-api   {:mvn/version "2.x-20260713.123245-1"}
-        com.xtdb/xtdb-aws   {:mvn/version "2.x-20260713.123245-1"}
-        ;; xtdb-core drags in ring-jetty9-adapter, whose jetty-server 12.1.7
-        ;; supersedes the 12.1.0 that Biff's ring/ring-jetty-adapter needs; the
-        ;; ee9 shim jars stay at 12.1.0 and every request then dies with
-        ;; NoSuchFieldError HttpStream.CONTENT_NOT_CONSUMED.
-        com.xtdb/xtdb-core  {:mvn/version "2.x-20260713.123245-1"
-                             :exclusions [info.sunng/ring-jetty9-adapter]}
-        com.zaxxer/HikariCP {:mvn/version "7.0.2"}
-        cheshire/cheshire   {:mvn/version "6.1.0"}
-        metosin/reitit-malli {:mvn/version "0.7.2"}
+ :deps {org.clojure/clojure {:mvn/version "1.12.5"}
 
-        org.clojure/clojure {:mvn/version "1.12.0"}
+        ;; Biff 2: separate libraries, picked one by one. Not com.biffweb/defaults,
+        ;; which would also bring SQLite, Datastar and the admin dashboard.
+        com.biffweb/core         {:mvn/version "2.0.7"}
+        com.biffweb/config       {:mvn/version "2.0.7"}
+        com.biffweb/ring         {:mvn/version "2.0.7"}
+        com.biffweb/authenticate {:mvn/version "2.0.7"}
+        com.biffweb/background   {:mvn/version "2.0.7"}
+        com.biffweb/xtdb         {:mvn/version "2.0.7"}
+
+        ;; The XTDB version biff.xtdb 2.0.7 is built against (needs Java < 25).
+        ;; Listed here only for the exclusion: xtdb-core drags in
+        ;; ring-jetty9-adapter with its own jetty-websocket-* 12.1.1 next to the
+        ;; Jetty 12.1.8 of ring/ring-jetty-adapter. A mixed Jetty once aborted
+        ;; every request at completion (NoSuchFieldError
+        ;; HttpStream.CONTENT_NOT_CONSUMED, see CLAUDE.md). The app runs
+        ;; biff.ring's Jetty, never XTDB's HTTP server module.
+        com.xtdb/xtdb-core {:mvn/version "2.1.0"
+                            :exclusions [info.sunng/ring-jetty9-adapter]}
+
+        ;; Used directly by our code (Biff 1 brought these in transitively).
+        rum/rum                     {:mvn/version "0.12.11"}
+        tick/tick                   {:mvn/version "1.0.1"}
+        cheshire/cheshire           {:mvn/version "6.1.0"}
+        clj-http/clj-http           {:mvn/version "3.13.1"}
+        metosin/malli               {:mvn/version "0.20.1"}
+        metosin/muuntaja            {:mvn/version "0.6.11"}
+        metosin/reitit-ring         {:mvn/version "0.10.1"}
+        metosin/reitit-malli        {:mvn/version "0.10.1"}
+        ring/ring-defaults          {:mvn/version "0.7.0"}
+        ring/ring-anti-forgery      {:mvn/version "1.4.0"}
+        nrepl/nrepl                 {:mvn/version "1.7.0"}
+        cider/cider-nrepl           {:mvn/version "0.59.0"}
+        refactor-nrepl/refactor-nrepl {:mvn/version "3.11.0"}
+        org.clojure/tools.namespace {:mvn/version "1.5.1"}
+        org.clojure/tools.logging   {:mvn/version "1.3.1"}
 
         ;; Outbound sign-in mail over SMTP (euporious.email). Do NOT add postal /
         ;; com.sun.mail as well: a second javax.mail provider collides on
@@ -28,30 +44,30 @@
         org.eclipse.angus/angus-mail {:mvn/version "2.0.3"}
 
         orgmode/orgmode {:git/url "https://github.com/bnbeckwith/orgmode"
-                 :sha "52c153649ebff4c90f50be32458d413ef416aeb7"}
+                         :sha "52c153649ebff4c90f50be32458d413ef416aeb7"}
 
         ;; Notes on logging: https://gist.github.com/jacobobryant/76b7a08a07d5ef2cc076b048d078f1f3
-        org.slf4j/slf4j-simple     {:mvn/version "2.0.0-alpha5"}
+        org.slf4j/slf4j-simple     {:mvn/version "2.0.17"}
         org.slf4j/log4j-over-slf4j {:mvn/version "1.7.36"}
         org.slf4j/jul-to-slf4j     {:mvn/version "1.7.36"}
         org.slf4j/jcl-over-slf4j   {:mvn/version "1.7.36"}}
  :aliases
- {:dev {:extra-deps {com.biffweb/tasks {:git/url "https://github.com/jacobobryant/biff", :git/sha "cbc0be34393813ccdf1b15711b416352135025ff", :deps/root "libs/tasks"}}
+ ;; Biff 2 calls this alias :run. It stays :dev here so `clj -M:dev dev`,
+ ;; `clj -M:dev uberjar` and the server's redeploy script keep working.
+ {:dev {:extra-deps {com.biffweb/tasks {:mvn/version "2.0.7"}}
         :extra-paths ["dev" "test"]
         :jvm-opts ["--add-opens=java.base/java.nio=ALL-UNNAMED"
+                   "--enable-native-access=ALL-UNNAMED"
                    "-Dio.netty.tryReflectionSetAccessible=true"
                    "-XX:-OmitStackTraceInFastThrow"
                    "-XX:+CrashOnOutOfMemoryError"
                    "-Dbiff.env.BIFF_PROFILE=dev"]
-        :main-opts [;; "-e" "((requiring-resolve 'hashp.install/install!))"
-                    "-m" "com.biffweb.task-runner" "tasks/tasks"]}
+        ;; dev/tasks.clj: Biff's app tasks plus our own.
+        :main-opts ["-m" "tasks"]}
   :prod {:jvm-opts ["--add-opens=java.base/java.nio=ALL-UNNAMED"
-                   "-Dio.netty.tryReflectionSetAccessible=true"
+                    "--enable-native-access=ALL-UNNAMED"
+                    "-Dio.netty.tryReflectionSetAccessible=true"
                     "-XX:-OmitStackTraceInFastThrow"
                     "-XX:+CrashOnOutOfMemoryError"
                     "-Dbiff.env.BIFF_PROFILE=prod"]
-         :main-opts ["-m" "euporious"]}}
- :mvn/repos
- {"central"            {:url "https://repo1.maven.org/maven2/"}
-  "clojars"            {:url "https://clojars.org/repo"}
-  "sonatype-snapshots" {:url "https://central.sonatype.com/repository/maven-snapshots/"}}}
+         :main-opts ["-m" "euporious"]}}}
