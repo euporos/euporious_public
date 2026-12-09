@@ -1,16 +1,14 @@
 (ns euporious.secrets
   (:require [clojure.string :as str]
-            [com.biffweb :as biff :refer [q]]
-            [euporious.app :as app]
             [euporious.email :as email]
             [euporious.home :as home]
             [euporious.legal :as legal]
+            [euporious.lib :as lib]
             [euporious.middleware :as mid]
             [euporious.settings :as settings]
             [euporious.ui :as ui]
             [reitit.core :as reitit]
-            [rum.core :as rum]
-            [xtdb.api :as xt])
+            [rum.core :as rum])
   (:import [java.util UUID]))
 
 ;; In-memory atoms to store secrets and inbound requests ephemerally.
@@ -95,7 +93,7 @@
 
 (defn- base-url [ctx]
   ;; set per request by euporious.sites/handler from the (registered) Host
-  (:biff/base-url ctx))
+  (:euporious/base-url ctx))
 
 (defn- not-found-page []
   (ui/page
@@ -129,7 +127,10 @@
           [:a.btn.btn-secondary.btn-lg {:href "/ots/request/new"} "Neue Anfrage erstellen"])]
        [:div.text-sm.text-gray-500
         [:p "Secrets werden nach 16 Stunden gelöscht"]
-        [:p "Jedes Secret kann nur einmal abgerufen werden"]]]])))
+        [:p "Jedes Secret kann nur einmal abgerufen werden"]]
+       (when signed-in?
+         (lib/form {:action "/_biff/auth/signout"}
+                   [:button.link.text-sm {:type "submit"} "Abmelden"]))]])))
 
 (defn- new-secret-form-page [error]
   (ui/page
@@ -140,7 +141,7 @@
      "Create a secret that can be retrieved only once. The secret will expire in 16 hours."]
     (when error
       [:div.alert.alert-error.mb-4 [:span error]])
-    (biff/form
+    (lib/form
      {:action "/ots/new" :method "POST" :enctype "multipart/form-data"}
      (secret-form-fields
       {:textarea-label "Secret"
@@ -227,7 +228,7 @@
               [:p.mb-6.text-gray-600
                "Once you click the button below, the secret will be revealed and immediately destroyed. "
                "Make sure you're ready to view it."]
-              (biff/form
+              (lib/form
                {:action reveal-path :method "POST"}
                [:button.btn.btn-primary.btn-lg
                 {:type "submit"}
@@ -294,7 +295,7 @@
      "Erzeugt einen einmalig nutzbaren Link, über den eine andere Person ein "
      "Secret an Sie übermitteln kann. Sie erhalten anschließend eine E-Mail "
      "mit einem geschützten Link zum Anzeigen des Secrets."]
-    (biff/form
+    (lib/form
      {:action "/ots/request/new" :method "POST"}
      [:div.form-control.w-full.mb-4
       [:label.label [:span.label-text "Label (optional)"]]
@@ -361,7 +362,7 @@
      "wird per E-Mail benachrichtigt."]
     (when error
       [:div.alert.alert-error.mb-4 [:span error]])
-    (biff/form
+    (lib/form
      {:action (str "/ots/submit/" request-id) :method "POST"
       :enctype "multipart/form-data"}
      (secret-form-fields
@@ -438,9 +439,9 @@
     (swap! secret-requests prune)))
 
 (def module
-  {:tasks [{:task #'purge-expired!
-            :schedule #(iterate (fn [t] (.plusSeconds ^java.time.Instant t 600))
-                                (java.time.Instant/now))}]
+  {:biff.background/tasks [{:task #'purge-expired!
+                            :schedule #(iterate (fn [t] (.plusSeconds ^java.time.Instant t 600))
+                                                (java.time.Instant/now))}]
    :routes [["/" {:get #'secrets-home}]
             ["/ots" {:middleware [mid/wrap-signed-in]}
              ["/new" {:get #'new-secret-page
@@ -469,5 +470,5 @@
   {:id        :secrets
    :hosts     #{"ots.olivermotz.net"}
    :dev-hosts #{"ots.localhost"}
-   :modules   [legal/module home/module module app/module]
+   :modules   [legal/module home/module module]
    :auth      {:emails #{settings/admin-email}}})

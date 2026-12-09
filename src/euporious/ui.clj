@@ -2,7 +2,7 @@
   (:require [cheshire.core :as cheshire]
             [clojure.java.io :as io]
             [euporious.settings :as settings]
-            [com.biffweb :as biff]
+            [euporious.lib :as lib]
             [ring.middleware.anti-forgery :as csrf]
             [ring.util.response :as ring-response]
             [rum.core :as rum]))
@@ -17,7 +17,7 @@
 
 (defn base [{:keys [::recaptcha ::noindex] :as ctx} & body]
   (apply
-   biff/base-html
+   lib/base-html
    (-> (merge #:base{:title settings/app-name
                      :lang "en-US"
                      :icon "/img/glider.png"
@@ -28,7 +28,6 @@
                             (concat [[:link {:rel "stylesheet" :href (static-path "/css/main.css")}]
                                      [:script {:src (static-path "/js/main.js")}]
                                      [:script {:src "https://unpkg.com/htmx.org@2.0.7"}]
-                                     [:script {:src "https://unpkg.com/htmx-ext-ws@2.0.2/ws.js"}]
                                      [:script {:src "https://unpkg.com/hyperscript.org@0.9.14"}]
                                      (when noindex
                                        [:meta {:name "robots" :content "noindex, nofollow"}])

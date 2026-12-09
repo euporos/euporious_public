@@ -146,12 +146,12 @@
 
 (defn oauth-callback
   "Exchange GitHub OAuth code for access token and send to CMS via postMessage."
-  [{:keys [path-params params biff/secret] :as ctx}]
+  [{:keys [path-params params] :as ctx}]
   (let [{:keys [site-id]} path-params
         site-config (get-site ctx site-id)]
     (if-let [client-id (:client-id site-config)]
       (let [client-secret-key (:client-secret-key site-config)
-            client-secret (secret client-secret-key)
+            client-secret (force (get ctx client-secret-key))
             code (:code params)]
         (if (and client-secret code)
           (let [resp (http/post "https://github.com/login/oauth/access_token"

@@ -2,9 +2,9 @@
   (:require
    [cheshire.core :as cheshire]
    [clojure.string :as str]
-   [com.biffweb :as biff]
    [euporious.home :as home]
    [euporious.legal :as legal]
+   [euporious.lib :as lib]
    [euporious.tmdb :as tmdb]
    [euporious.tv-archiv.db-interaction :as db]
    [euporious.ui :as ui]
@@ -251,7 +251,7 @@
   [{:keys [parameters reitit.core/router]}]
   (let [query-params (coerce-query-params (:query parameters))
         result (db/filter-and-sort-movies query-params)]
-    (biff/render (movie-list-with-pagination router result query-params))))
+    (lib/render (movie-list-with-pagination router result query-params))))
 
 (defn list-page
   "Main TV archive page"
@@ -424,22 +424,22 @@
       {:status 200
        :headers {"content-type" "text/html"}
        :body ""}
-      (biff/render
+      (lib/render
        [:div
         (map #(autocomplete-result-item router % filter-name) limited)]))))
 
 (defn tmdb-description
   "HTMX endpoint - fetches and returns movie description from TMDB"
-  [{:keys [path-params biff/secret] :as ctx}]
+  [{:keys [path-params] :as ctx}]
   (let [tmdb-id (:tmdb-id path-params)
-        api-key (secret :tmdb/api-key)]
+        api-key (force (:tmdb/api-key ctx))]
     (if-not api-key
-      (biff/render
+      (lib/render
        [:div.text-gray-500.italic
         "TMDB API-Schlüssel nicht konfiguriert. Fügen Sie Ihren API-Schlüssel zu config.env hinzu, um Filmbeschreibungen zu aktivieren."])
       (if-let [movie-details (tmdb/fetch-movie-details api-key tmdb-id)]
         (let [description (tmdb/get-movie-description movie-details)]
-          (biff/render
+          (lib/render
            (if (and description (not (str/blank? description)))
              [:div
               [:div.text-gray-700 description]
@@ -448,7 +448,7 @@
                [:a.underline {:href "https://www.themoviedb.org" :target "_blank" :rel "noopener noreferrer"}
                 "The Movie Database (TMDB)"]]]
              [:div.text-gray-500.italic "Keine Beschreibung verfügbar."])))
-        (biff/render
+        (lib/render
          [:div.text-gray-500.italic "Beschreibung konnte nicht von TMDB geladen werden."])))))
 
 ;; Module definition

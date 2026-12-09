@@ -1,17 +1,12 @@
 (ns euporious.middleware
-  (:require [com.biffweb :as biff]
+  (:require [com.biffweb.ring :as biff.ring]
+            [euporious.auth :as auth]
+            [euporious.lib :as lib]
             [muuntaja.middleware :as muuntaja]
             [ring.middleware.anti-forgery :as csrf]
             [ring.middleware.defaults :as rd]
             [ring.middleware.multipart-params.byte-array :as mp-bytes]
             [rum.core :as rum]))
-
-(defn wrap-redirect-signed-in [handler]
-  (fn [{:keys [session] :as ctx}]
-    (if (some? (:uid session))
-      {:status 303
-       :headers {"location" "/app"}}
-      (handler ctx))))
 
 (defn wrap-signed-in [handler]
   (fn [{:keys [session] :as ctx}]
@@ -20,22 +15,9 @@
       {:status 303
        :headers {"location" "/signin?error=not-signed-in"}})))
 
-;; Stick this function somewhere in your middleware stack below if you want to
-;; inspect what things look like before/after certain middleware fns run.
-(defn wrap-debug [handler]
-  (fn [ctx]
-    (let [response (handler ctx)]
-      (println "REQUEST")
-      (biff/pprint ctx)
-      (def ctx* ctx)
-      (println "RESPONSE")
-      (biff/pprint response)
-      (def response* response)
-      response)))
-
 (def max-upload-bytes (* 20 1024 1024))
 
-;; Runs outside biff/wrap-render-rum (wrap-defaults is the outermost wrapper),
+;; Runs outside lib/wrap-render-rum (wrap-defaults is the outermost wrapper),
 ;; so the body must be fully rendered HTML, not a rum vector.
 (defn file-too-large-handler
   ([_req]
@@ -72,11 +54,11 @@
 
 (defn wrap-site-defaults [handler]
   (-> handler
-      biff/wrap-render-rum
-      biff/wrap-anti-forgery-websockets
+      lib/wrap-render-rum
       csrf/wrap-anti-forgery
+      auth/wrap-existing-user
       wrap-site-session
-      biff/wrap-session
+      biff.ring/wrap-session
       muuntaja/wrap-params
       muuntaja/wrap-format
       (rd/wrap-defaults (-> rd/site-defaults
@@ -100,8 +82,8 @@
 
 (defn wrap-base-defaults [handler]
   (-> handler
-      biff/wrap-https-scheme
-      biff/wrap-resource
-      biff/wrap-internal-error
-      biff/wrap-ssl
-      biff/wrap-log-requests))
+      lib/wrap-https-scheme
+      biff.ring/wrap-resource
+      biff.ring/wrap-internal-error
+      biff.ring/wrap-ssl
+      biff.ring/wrap-log-requests))
