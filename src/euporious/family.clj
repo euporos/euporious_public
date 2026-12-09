@@ -162,7 +162,10 @@
   (when-some [error (:error params)]
     [:p.alert (get error-messages error "Es ist ein Fehler aufgetreten.")]))
 
-(defn signin-page [ctx]
+(defn signin-page
+  "`?email=` prefills the address field – the QR codes on the Christmas cards
+  (`~/ARBEITSSD/projects/xmas2026`) point here. Only a convenience: the code still goes to the inbox."
+  [{:keys [params] :as ctx}]
   (render {:title "Anmelden" :body-class "signin"}
           [:section.narrow
            [:h1 "Unsere Familienvideos"]
@@ -171,8 +174,9 @@
                        :hidden {:on-error "/"}
                        :class  "stack"}
              [:label {:for "email"} "Deine E-Mail-Adresse"]
-             [:input#email {:name "email" :type "email" :autocomplete "email" :required true
-                            :inputmode "email" :autofocus true}]
+             [:input#email (cond-> {:name "email" :type "email" :autocomplete "email"
+                                    :required true :inputmode "email" :autofocus true}
+                             (string? (:email params)) (assoc :value (:email params)))]
              [:button {:type "submit"} "Code anfordern"])
            (error-alert ctx)
            [:p.hint "Du bekommst einen 6-stelligen Code per E-Mail. Danach bleibst du auf "

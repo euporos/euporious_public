@@ -75,6 +75,16 @@
       (is (= 416 (:status (family/serve-file-dev f "video/mp4" {} {:headers {"range" "bytes=10-"}}))))
       (finally (.delete f)))))
 
+(deftest signin-prefill-test
+  (testing "?email= prefills the address field (QR codes on the cards)"
+    (is (str/includes? (:body (family/signin-page {:params {:email "oma@example.de"}}))
+                       "value=\"oma@example.de\"")))
+  (testing "escaped, and no value attribute without the parameter"
+    (is (str/includes? (:body (family/signin-page {:params {:email "\"><script>"}}))
+                       "value=\"&quot;&gt;&lt;script&gt;\""))
+    (is (not (str/includes? (:body (family/signin-page {:params {}})) "value=\"\"")))
+    (is (not (re-find #"id=\"email\"[^>]*value=" (:body (family/signin-page {:params {}})))))))
+
 (deftest family-host-routing-test
   (let [handler (sites/handler [family/site])]
     (is (= 404 (:status (handler {:headers {"host" "tobys-archiv.de"} :scheme :https
