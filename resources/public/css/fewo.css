@@ -1,0 +1,192 @@
+/* Family booking site (euporious.fewo). Hand-written, no build step, no
+   third-party assets, no JavaScript. Fonts are the self-hosted Fraunces files
+   the family video site uses as well (SIL OFL, see /fonts/Fraunces-OFL.txt). */
+
+@font-face {
+  font-family: "Fraunces";
+  src: url("/fonts/fraunces-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #f3f1ea;
+  --card: #fbfaf5;
+  --ink: #1f2a23;
+  --muted: #5f6b62;
+  --line: #dcdccf;
+  --accent: #2f5d46;        /* forest green: links, buttons, confirmed stays */
+  --accent-ink: #f6f3ea;
+  --booked: #2f5d46;
+  --booked-ink: #f6f3ea;
+  --requested: #2f5d46;
+  --today: #b4532a;
+  --alert-bg: #f6e3d6;
+  --alert-ink: #6e2a0c;
+  --ok-bg: #dfeadf;
+  --ok-ink: #1f4a32;
+  --warn-bg: #f7eccb;
+  --warn-ink: #5b4410;
+  --shadow: 0 1px 2px rgb(30 45 35 / 8%), 0 6px 18px rgb(30 45 35 / 7%);
+  --serif: "Fraunces", Georgia, "Times New Roman", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121714;
+    --card: #1a211c;
+    --ink: #e5eae3;
+    --muted: #9aa79c;
+    --line: #2c362f;
+    --accent: #8cc4a2;
+    --accent-ink: #10201a;
+    --booked: #5f9d7a;
+    --booked-ink: #0d1a13;
+    --requested: #8cc4a2;
+    --today: #e48a5d;
+    --alert-bg: #3a2216;
+    --alert-ink: #f5c9ab;
+    --ok-bg: #1f3a2a;
+    --ok-ink: #cfe8d7;
+    --warn-bg: #3a3116;
+    --warn-ink: #f0dfa8;
+    --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 6px 18px rgb(0 0 0 / 25%);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 1.0625rem/1.55 var(--sans);
+}
+
+a { color: var(--accent); text-underline-offset: 0.18em; }
+a:hover { text-decoration-thickness: 2px; }
+
+h1, h2, h3 {
+  font-family: var(--serif);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  margin: 0 0 0.5rem;
+}
+h1 { font-size: clamp(1.75rem, 4vw, 2.5rem); font-variation-settings: "SOFT" 50, "opsz" 72; }
+h2 { font-size: 1.35rem; margin-top: 2.25rem; }
+h3 { font-size: 1.05rem; }
+
+main {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 0 16px 4rem;
+}
+
+/* Masthead ------------------------------------------------------------- */
+
+.masthead {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.1rem 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+.brand {
+  font-family: var(--serif);
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 0.4rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 1rem;
+}
+.brand-sub { color: var(--muted); font-family: var(--sans); font-weight: 400; font-size: 0.9rem; }
+.masthead nav { display: flex; gap: 1.25rem; align-items: center; font-size: 0.95rem; }
+.masthead nav a { color: var(--muted); }
+form.inline { display: inline; margin: 0; }
+
+button.linkish {
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.hint button.linkish { color: var(--accent); }
+
+/* Shared bits ------------------------------------------------------------- */
+
+.intro { margin: 1.5rem 0 1.75rem; }
+.lede { color: var(--muted); font-size: 1.1rem; max-width: 42rem; margin: 0 0 1.5rem; }
+.hint { color: var(--muted); font-size: 0.95rem; }
+.alert, .ok, .warn {
+  border-radius: 0.6rem;
+  padding: 0.75rem 1rem;
+  margin: 1rem 0;
+  max-width: 46rem;
+}
+.alert { background: var(--alert-bg); color: var(--alert-ink); }
+.ok    { background: var(--ok-bg);    color: var(--ok-ink); }
+.warn  { background: var(--warn-bg);  color: var(--warn-ink); }
+.alert ul, .warn ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+.alert a, .warn a { color: inherit; }
+
+/* Forms ------------------------------------------------------------------- */
+
+.narrow { max-width: 30rem; margin: 3rem auto 0; }
+form.stack { display: grid; gap: 0.6rem; margin: 0 0 1rem; }
+form.stack label, .field label { font-weight: 600; }
+input[type="email"], input[type="text"], input[type="number"], input[type="date"], textarea {
+  font: inherit;
+  font-size: 1.1rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--card);
+  color: var(--ink);
+  width: 100%;
+}
+textarea { min-height: 5.5rem; resize: vertical; }
+input:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+}
+input.code { font-size: 1.8rem; letter-spacing: 0.35em; text-align: center; font-variant-numeric: tabular-nums; }
+
+button.primary, form.stack button, button.secondary, button.danger {
+  font: inherit;
+  font-weight: 600;
+  font-size: 1.05rem;
+  padding: 0.75rem 1.1rem;
+  border: 0;
+  border-radius: 0.6rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+button.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+button.danger { background: transparent; color: var(--alert-ink); border: 1px solid color-mix(in srgb, var(--alert-ink) 35%, transparent); }
+button:hover { filter: brightness(1.07); }

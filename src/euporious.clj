@@ -7,6 +7,7 @@
             [com.biffweb.xtdb :as biff.xtdb]
             [euporious.decap-sites :as decap-sites]
             [euporious.family :as family]
+            [euporious.fewo :as fewo]
             [euporious.middleware :as mid]
             [euporious.schema]
             [euporious.secrets :as secrets]
@@ -22,7 +23,8 @@
   [tv-archiv/site
    secrets/site
    decap-sites/site
-   family/site])
+   family/site
+   fewo/site])
 
 ;; Biff's own modules. Start order below; biff.ring/module also merges the
 ;; system map into every request.

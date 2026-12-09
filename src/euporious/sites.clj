@@ -58,13 +58,15 @@
         (str/split (or s "") #"[,\s]+")))
 
 (defn allowed-emails
-  "`emails` is either a set, or a config key whose value is a comma-separated
+  "`emails` is either a set, a config key whose value is a comma-separated
   list (config.env is only read at startup: changing it needs a service restart,
-  not a code change)."
+  not a code change), or a function of ctx returning a set (for sites that
+  parse their own config format, e.g. euporious.fewo with `Name <email>`)."
   [ctx emails]
-  (if (keyword? emails)
-    (parse-emails (get ctx emails))
-    emails))
+  (cond
+    (keyword? emails) (parse-emails (get ctx emails))
+    (fn? emails)      (set (emails ctx))
+    :else             emails))
 
 (defn send-signin-code
   ":biff.auth/send-email. Ignores Biff's English default subject/text and
@@ -94,7 +96,7 @@
   /_biff/auth/); only allowlisted emails can sign in.
 
   Site-level options next to the biff.auth ones:
-    :emails        set of addresses, or a config key (see `allowed-emails`)
+    :emails        set of addresses, a config key or a fn of ctx (see `allowed-emails`)
     :recaptcha?    false to skip reCAPTCHA on this site (default true)
     :code-minutes  lifetime of the sign-in code (default 10)
 

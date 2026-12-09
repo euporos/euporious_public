@@ -1,10 +1,11 @@
 (ns euporious.site-client
-  "Test helpers: the real site handlers (family, OTS) on an in-memory XTDB node,
+  "Test helpers: the real site handlers (family, OTS, Ferienwohnung) on an in-memory XTDB node,
   and a minimal browser to talk to them. Mails are captured in `sent`."
   (:require [clojure.string :as str]
             [com.biffweb.xtdb :as biff.xtdb]
             [euporious.email :as email]
             [euporious.family :as family]
+            [euporious.fewo :as fewo]
             [euporious.secrets :as secrets]
             [euporious.settings :as settings]
             [euporious.sites :as sites]
@@ -17,6 +18,7 @@
 
 (def family-host "family.olivermotz.net")
 (def ots-host "ots.olivermotz.net")
+(def fewo-host "family.bickels-ferienwohnungen.de")
 
 (def ^:dynamic *ctx* nil)
 (def ^:dynamic *handler* nil)
@@ -31,10 +33,16 @@
                                          :biff.xtdb/log           :memory
                                          :biff.ring/cookie-secret cookie-secret
                                          :family/emails           (str "oma@example.de, opa@example.de, "
-                                                                       settings/admin-email)})]
+                                                                       settings/admin-email)
+                                         :fewo/emails             (str "Mama <mama@example.com>, "
+                                                                       "Oliver <oliver@example.com>, "
+                                                                       "Ben Beispiel <ben@example.com>, "
+                                                                       "anna@example.com")
+                                         :fewo/approvers          "mama@example.com, oliver@example.com"
+                                         :fewo/notify             "Sabine <sabine@example.com>"})]
       (try
         (binding [*ctx*     ctx
-                  *handler* (sites/handler [family/site secrets/site])]
+                  *handler* (sites/handler [family/site secrets/site fewo/site])]
           (with-redefs [email/send-email (fn [_ctx opts] (swap! sent conj opts) true)]
             (run)))
         (finally ((:biff.core/stop xtdb) ctx))))))
@@ -94,7 +102,7 @@
 
 (defn send-code [client host email]
   (request client :post host "/_biff/auth/send-code"
-           :token (token client host (if (= host family-host) "/" "/signin"))
+           :token (token client host (if (#{family-host fewo-host} host) "/" "/signin"))
            :params {:email email}))
 
 (defn verify-code [client host email code]
