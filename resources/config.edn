@@ -1,34 +1,22 @@
-;; See https://github.com/juxt/aero and https://biffweb.com/docs/api/utilities/#use-aero-config.
-;; #biff/env and #biff/secret will load values from the environment and from config.env.
-{:biff/base-url #profile {:prod #join ["https://" #biff/env DOMAIN]
-                          :default #join ["http://localhost:" #ref [:biff/port]]}
- :biff/host     #or [#biff/env "HOST"
-                     #profile {:dev "0.0.0.0"
-                               :default "localhost"}]
- :biff/port     #long #or [#biff/env "PORT" 8080]
+;; Parsed by biff.config (Aero): #biff/env and #biff/secret read from the
+;; environment and from config.env in the working directory. #biff/secret values
+;; are delays: unwrap them with `force`.
+{:biff.ring/host #or [#biff/env "HOST"
+                      #profile {:dev "0.0.0.0"
+                                :default "localhost"}]
+ :biff.ring/port #long #or [#biff/env "PORT" 8080]
+ :biff.ring/secure        #profile {:dev false :default true}
+ :biff.ring/cookie-secret #biff/secret COOKIE_SECRET
+ ;; Sign-ins last a year (Biff's default is 60 days). App-wide: the family site's
+ ;; relatives should not have to sign in again every two months.
+ :biff.ring/session-max-age #long #or [#biff/env SESSION_MAX_AGE 31536000]
 
- :biff.xtdb2/storage            #keyword #or [#profile {:prod #biff/env PROD_XTDB_STORAGE}
-                                              "local"]
- :biff.xtdb2.storage/bucket     #biff/env XTDB_STORAGE_BUCKET
- :biff.xtdb2.storage/endpoint   #biff/env XTDB_STORAGE_ENDPOINT
- :biff.xtdb2.storage/access-key #biff/env XTDB_STORAGE_ACCESS_KEY
- :biff.xtdb2.storage/secret-key #biff/secret XTDB_STORAGE_SECRET_KEY
+ ;; Local disk storage under storage/xtdb2/ in the working directory.
+ :biff.xtdb/storage :local
 
  ;; Honour the sites' :dev-hosts (tv.localhost, ots.localhost, ...). Never in
  ;; prod: there only the registered public hosts are served.
  :euporious/dev-hosts? #profile {:dev true :default false}
-
- :biff.beholder/enabled         #profile {:dev true :default false}
- :biff.beholder/paths           ["src" "resources" "test"]
- :biff.add-libs/aliases         #profile {:dev [:dev] :prod [:prod]}
- :biff/eval-paths               ["src" "test"]
- :biff.middleware/secure        #profile {:dev false :default true}
- :biff.middleware/cookie-secret #biff/secret COOKIE_SECRET
- :biff/jwt-secret               #biff/secret JWT_SECRET
- :biff.refresh/enabled          #profile {:dev true :default false}
- ;; Sign-ins last a year (Biff's default is 60 days). App-wide: the family site's
- ;; relatives should not have to sign in again every two months.
- :biff.middleware/session-max-age #long #or [#biff/env SESSION_MAX_AGE 31536000]
 
  ;; Family videos site (euporious.family). FAMILY_EMAILS: comma-separated
  ;; allowlist, set in the prod config.env only (Oliver edits it).
@@ -53,43 +41,28 @@
  :smtp/tls  #boolean #or [#biff/env SMTP_TLS true]
  :smtp/ssl  #boolean #or [#biff/env SMTP_SSL false]
 
- :recaptcha/secret-key #biff/secret RECAPTCHA_SECRET_KEY
- :recaptcha/site-key   #biff/env RECAPTCHA_SITE_KEY
+ ;; reCAPTCHA protects the sign-in form of sites that do not opt out
+ ;; (:recaptcha? false). Without both keys the check is skipped.
+ :biff.auth/recaptcha-secret   #biff/secret RECAPTCHA_SECRET_KEY
+ :biff.auth/recaptcha-site-key #biff/env RECAPTCHA_SITE_KEY
 
  :tmdb/api-key #biff/secret TMDB_API_KEY
 
- :biff.nrepl/port #or [#biff/env NREPL_PORT "7888"]
- :biff.nrepl/args ["--port" #ref [:biff.nrepl/port]
-                   "--middleware" "[cider.nrepl/cider-middleware,refactor-nrepl.middleware/wrap-refactor]"]
+ :biff.tasks/nrepl-port #long #or [#biff/env NREPL_PORT "7888"]
 
- :biff.system-properties/clojure.tools.logging.factory "clojure.tools.logging.impl/slf4j-factory"
+ :biff.config/system-properties
+ {"clojure.tools.logging.factory" "clojure.tools.logging.impl/slf4j-factory"}
 
- :biff.tasks/server                 #biff/env DOMAIN
- :biff.tasks/main-ns                euporious
- :biff.tasks/on-soft-deploy         "\"(euporious/on-save @euporious/system)\""
- :biff.tasks/generate-assets-fn     euporious/generate-assets!
- :biff.tasks/css-output             "target/resources/public/css/main.css"
- :biff.tasks/deploy-untracked-files [#ref [:biff.tasks/css-output]
-                                     "config.env"]
-
- ;; `clj -M:dev prod-dev` will run the soft-deploy task whenever files in these directories are changed.
- :biff.tasks/watch-dirs             ["src" "dev" "resources" "test"]
-
- ;; The version of the Taliwind standalone bin to install. See `clj -M:dev css -h`. If you change
- ;; this, run `rm bin/tailwindcss; clj -M:dev install-tailwind`.
- :biff.tasks/tailwind-version       "v4.1.17"
-
- ;; :rsync is the default if rsync is on the path; otherwise :git is the default. Set this to :git
- ;; if you have rsync on the path but still want to deploy with git.
- ;; :biff.tasks/deploy-with :rsync
-
- ;; Uncomment this line if you're deploying with git and your local branch is called main instead of
- ;; master:
- ;; :biff.tasks/git-deploy-cmd ["git" "push" "prod" "main:master"]
- :biff.tasks/git-deploy-cmd ["git" "push" "prod" "master"]
-
- ;; Uncomment this line if you have any ssh-related problems:
- ;; :biff.tasks/skip-ssh-agent true
+ :biff.tasks/main-ns         euporious
+ :biff.tasks/css-input-path  "resources/tailwind.css"
+ :biff.tasks/css-output-path "target/resources/public/css/main.css"
+ ;; Must be exactly what `tailwindcss --version` prints inside `nix develop`:
+ ;; only then does the css task use the nixpkgs binary. With any other value it
+ ;; downloads a standalone binary, which cannot run on NixOS, and `dev` and
+ ;; `uberjar` fail. A flake.lock update that changes Tailwind must change this.
+ :biff.tasks/tailwind-version "4.1.17"
+ ;; No .biff/ docs and .agents/ skills written into the repo.
+ :biff.tasks/skip-project-files true
 
  ;; =============================================================================
  ;; Decap CMS Sites - GitHub OAuth configuration for static sites

@@ -1,21 +1,18 @@
 (ns euporious
-  (:require [clojure.test :as test]
-            [clojure.tools.logging :as log]
-            [clojure.tools.namespace.repl :as tn-repl]
-            [com.biffweb :as biff]
-            [com.biffweb.experimental :as biffx]
+  (:require [clojure.tools.namespace.repl :as tn-repl]
+            [com.biffweb.background :as biff.background]
+            [com.biffweb.config :as biff.config]
+            [com.biffweb.core :as biff.core]
+            [com.biffweb.ring :as biff.ring]
+            [com.biffweb.xtdb :as biff.xtdb]
             [euporious.decap-sites :as decap-sites]
-            [euporious.email :as email]
             [euporious.family :as family]
             [euporious.middleware :as mid]
-            [euporious.schema :as schema]
+            [euporious.schema]
             [euporious.secrets :as secrets]
             [euporious.sites :as sites]
             [euporious.tv-archiv :as tv-archiv]
             [euporious.ui :as ui]
-            [euporious.worker :as worker]
-            [malli.core :as malc]
-            [malli.registry :as malr]
             [nrepl.cmdline :as nrepl-cmd])
   (:gen-class))
 
@@ -27,78 +24,59 @@
    decap-sites/site
    family/site])
 
-;; Modules without routes that the whole process needs.
+;; Biff's own modules. Start order below; biff.ring/module also merges the
+;; system map into every request.
 (def base-modules
-  [schema/module
-   worker/module])
+  [(biff.config/module)
+   (biff.xtdb/module)
+   (biff.background/module)
+   (biff.ring/module)])
 
-;; Global module list: Biff takes schema, tasks, queues and :on-tx from here.
-;; Routes are served per site by `handler`, never from this list.
+(def start-order
+  [:biff.config/module
+   :biff.xtdb/module
+   :biff.background/module
+   :biff.ring/module])
+
+;; Global module list: Biff takes background tasks and :biff.core/on-tx from
+;; here. Routes are served per site by `handler`, never from this list -- the
+;; feature modules keep their routes under :routes/:api-routes (not
+;; :biff.ring/routes), so biff.ring never builds a handler of its own from them.
 (def modules (sites/all-modules base-modules sites))
 
 (def handler (-> (sites/handler sites)
                  mid/wrap-base-defaults))
 
-(def static-pages (apply biff/safe-merge (map :static modules)))
-
-(defn generate-assets! [_ctx]
-  (biff/export-rum static-pages "target/resources/public")
-  (biff/delete-old-files {:dir "target/resources/public"
-                          :exts [".html"]}))
-
-(defn on-save [ctx]
-  (biff/add-libs ctx)
-  (biff/eval-files! ctx)
-  (generate-assets! ctx)
-  (test/run-all-tests #"euporious.*-test"))
-
-(def malli-opts
-  {:registry (malr/composite-registry
-              malc/default-registry
-              (apply biff/safe-merge (keep :schema modules)))})
-
+;; Merged over what the modules' init functions return: our host-dispatching
+;; handler replaces the one biff.ring/module compiles from :biff.ring/routes.
 (def initial-system
-  {:biff/modules #'modules
-   :biff/send-email #'email/send-email
-   :biff/handler #'handler
-   :biff/malli-opts #'malli-opts
-   :biff.beholder/on-save #'on-save
-   :biff.middleware/on-error #'ui/on-error
-   :biff.xtdb.listener/tables ["user" "msg"]
-   :euporious/chat-clients (atom #{})})
+  {:biff.ring/handler  #'handler
+   :biff.ring/on-error #'ui/on-error})
 
 (defonce system (atom {}))
 
-(def components
-  [biff/use-aero-config
-   biffx/use-xtdb2
-   biff/use-queues
-   biffx/use-xtdb2-listener
-   biff/use-htmx-refresh
-   biff/use-jetty
-   biff/use-chime
-   biff/use-beholder])
-
 (defn start []
-  (let [new-system (reduce (fn [system component]
-                             (log/info "starting:" (str component))
-                             (component system))
-                           initial-system
-                           components)]
-    (reset! system new-system)
-    (generate-assets! new-system)
-    (log/info "System started.")
-    (log/info "Go to" (:biff/base-url new-system))
-    new-system))
+  (reset! system (biff.core/start initial-system #'modules start-order))
+  :started)
 
-(defn -main []
+(defn stop []
+  (biff.core/stop @system)
+  (reset! system {})
+  :stopped)
+
+(defn -main [& _args]
   (java.util.TimeZone/setDefault (java.util.TimeZone/getTimeZone "UTC"))
-  (let [{:keys [biff.nrepl/args]} (start)]
-    (apply nrepl-cmd/-main args)))
+  (start)
+  (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable stop))
+  ;; Blocks; the nREPL server runs in dev and in prod (localhost only).
+  (nrepl-cmd/-main "--port" (str (:biff.tasks/nrepl-port @system))
+                   "--middleware" (pr-str '[cider.nrepl/cider-middleware
+                                            refactor-nrepl.middleware/wrap-refactor])))
 
-(defn refresh []
-  (doseq [f (:biff/stop @system)]
-    (log/info "stopping:" (str f))
-    (f))
+(defn refresh
+  "Restarts the system after reloading changed namespaces. Needed for what is
+  captured at start: background tasks, the middleware chain, config.env."
+  []
+  (biff.core/stop @system)
   (tn-repl/refresh :after `start)
   :done)

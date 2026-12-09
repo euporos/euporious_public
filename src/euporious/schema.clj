@@ -1,24 +1,21 @@
 (ns euporious.schema
-  (:require [tick.core :as tick]))
+  "Document schemas, one entry per attribute. `biff.xtdb/submit-tx` and
+  `execute-tx` check every :put-docs/:patch-docs document against the registry
+  (only the attributes listed here; unknown keys pass). Tables: `user`,
+  `family-access`."
+  (:require [com.biffweb.core :as biff.core]
+            [tick.core :as tick]))
 
-(def ? {:optional true})
+(def zdt [:fn tick/zoned-date-time?])
 
 (def schema
-  {::string [:string {:max 1000}]
-   ::zdt    [:fn tick/zoned-date-time?]
+  {:user/email      [:string {:max 1000}]
+   :user/joined-at  zdt
 
-   :user [:map {:closed true}
-          [:xt/id            :uuid]
-          [:user/email       ::string]
-          [:user/joined-at   ::zdt]
-          [:user/foo       ? ::string]
-          [:user/bar       ? ::string]]
+   :family-access/user   :uuid
+   :family-access/email  :string
+   :family-access/tape   :string
+   :family-access/action [:enum "view" "download"]
+   :family-access/at     zdt})
 
-   :msg [:map {:closed true}
-         [:xt/id       :uuid]
-         [:msg/user    :uuid]
-         [:msg/content [:string {:max 10000}]]
-         [:msg/sent-at ::zdt]]})
-
-(def module
-  {:schema schema})
+(biff.core/register schema)
