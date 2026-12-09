@@ -1,7 +1,9 @@
-# Biff starter project
+# euporious_public
 
-This is the starter project for Biff.
+One Biff 2 process serving several small sites (TV archive, one-time secrets,
+family videos, Decap CMS OAuth). See `CLAUDE.md` for commands, architecture and
+deployment, and `MULTI_DOMAIN_SETUP.md` for adding a site.
 
-Run `clj -M:dev dev` to get started. See `clj -M:dev --help` for other commands.
-
-Consider adding `alias biff='clj -M:dev'` to your `.bashrc`.
+    nix develop
+    cp resources/config.template.env config.env   # fill in COOKIE_SECRET
+    clj -M:dev dev

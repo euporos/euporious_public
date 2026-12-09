@@ -25,8 +25,9 @@ Any other host gets a 404.
       :hosts     #{"family.olivermotz.net"}
       :dev-hosts #{"family.localhost"}
       :modules   [module]                       ; only these routes are served
-      :auth      {:emails #{"a@example.com"}    ; optional: email sign-in,
-                  :biff.auth/app-path "/"}      ;   other biff.auth options pass through
+      :auth      {:emails #{"a@example.com"}       ; optional: email sign-in,
+                  :biff.auth/app-path "/"          ;   where to go after sign-in
+                  :biff.auth/signin-page "/signin"} ;   page with the forms (default)
       :headers   {"X-Robots-Tag" "noindex"}})   ; optional: on every response
    ```
 
@@ -60,10 +61,18 @@ Browsers resolve `*.localhost` to 127.0.0.1 on their own, so
 
 ## Behaviour worth knowing
 
-- Sign-in is per site. Only emails in the site's `:auth :emails` get a code or
-  link, and the session is tagged with the site id; a session from another site
-  counts as signed out.
-- `:biff/base-url` is set per request from the (registered) host, so absolute
-  links in emails point at the site the user is on.
+- Sign-in is per site and code-only (`com.biffweb/authenticate`). Only emails
+  in the site's `:auth :emails` get a code, and the session is tagged with the
+  site id; a session from another site counts as signed out.
+- A site with `:auth` gets `POST /_biff/auth/send-code`, `/verify-code` and
+  `/signout`. It needs a page at `:biff.auth/signin-page` that shows the email
+  form, the code form when called with `?sent-to=<email>`, and a message for
+  `?error=…`: `home/module` provides `/signin` in the shared frame;
+  `euporious.family` has its own on `/`. Forms need the anti-forgery token
+  (`lib/form`).
+- Never put routes under `:biff.ring/routes` in a module: `biff.ring` would
+  serve them on every host. Use `:routes` / `:api-routes`.
+- `:euporious/base-url` is set per request from the (registered) host, for
+  absolute links to the site the user is on.
 - Static resources (`resources/public`, exported `:static` pages) are served
   before site dispatch and are therefore reachable on every host.
