@@ -28,6 +28,8 @@
 
 (defn stay [id] (fewo/get-stay *ctx* id))
 
+(declare act)
+
 (defn member [email] (sign-in (client) fewo-host email))
 
 (deftest mail-link-survives-sign-in-test
@@ -75,13 +77,17 @@
       (is (= 422 (:status (submit anna {:arrival (day 5) :departure (day 6) :guests "0"
                                         :guest-names "x"}))))
       (is (= 422 (:status (submit anna {:arrival (day 5) :departure (day 6) :guests "1"})))))
-    (testing "an approver's own stay is confirmed at once"
+    (testing "an approver's own stay is a request, which they may confirm themselves"
       (let [resp (submit mama {:arrival (day 60) :departure (day 64) :guests "1"
                                :guest-names "Mama"})
-            s    (stay (stay-id resp))]
-        (is (= "confirmed" (:stay/status s)))
-        (is (= (:uid (session mama)) (:stay/decided-by s)))
-        (testing "and blocks new requests"
+            id   (stay-id resp)]
+        (is (str/ends-with? (get-in resp [:headers "location"]) "?ok=angefragt-freigabe"))
+        (is (= "requested" (:stay/status (stay id))))
+        (is (nil? (:stay/decided-by (stay id))))
+        (is (= 303 (:status (act mama id "bestaetigen"))))
+        (is (= "confirmed" (:stay/status (stay id))))
+        (is (= (:uid (session mama)) (:stay/decided-by (stay id))))
+        (testing "and then blocks new requests"
           (let [resp (submit ben {:arrival (day 63) :departure (day 66) :guests "1"
                                   :guest-names "Ben"})]
             (is (= 422 (:status resp)))
@@ -89,11 +95,11 @@
         (testing "a changeover day is fine"
           (is (= 303 (:status (submit ben {:arrival (day 64) :departure (day 66) :guests "1"
                                            :guest-names "Ben"})))))))
-    (testing "an approver can enter a stay for someone else"
+    (testing "an approver can request a stay for someone else"
       (let [resp (submit mama {:arrival (day 90) :departure (day 92) :guests "4"
                                :guest-names "Familie Huber" :for-name "Tante Erna"})
             s    (stay (stay-id resp))]
-        (is (= "confirmed" (:stay/status s)))
+        (is (= "requested" (:stay/status s)))
         (is (= "Tante Erna" (:stay/requester-name s)))
         (is (nil? (:stay/requester-user s)))
         (is (nil? (:stay/requester-email s)))))
@@ -103,29 +109,33 @@
         (is (= "anna" (:stay/requester-name s)))
         (is (= "requested" (:stay/status s)))))))
 
-(deftest approver-entry-declines-pending-test
+(deftest approver-own-request-overlapping-pending-test
   (let [ben  (member "ben@example.com")
         mama (member "mama@example.com")
         pend (stay-id (submit ben {:arrival (day 200) :departure (day 205) :guests "2"
                                    :guest-names "Ben"}))
         p    {:arrival (day 203) :departure (day 207) :guests "2" :guest-names "Mama"}]
-    (is (str/includes? (:body (submit mama p)) "werden diese Anfragen abgelehnt"))
-    (let [s (stay (stay-id (submit mama (assoc p :ack "1"))))]
-      (is (= "confirmed" (:stay/status s)))
-      (is (= "declined" (:stay/status (stay pend))))
-      (is (= fewo/auto-decline-note (:stay/decision-note (stay pend)))))))
+    (testing "an approver gets the same warning as everyone else"
+      (is (str/includes? (:body (submit mama p)) "Trotzdem anfragen")))
+    (let [id (stay-id (submit mama (assoc p :ack "1")))]
+      (is (= "requested" (:stay/status (stay id))))
+      (is (= "requested" (:stay/status (stay pend))) "nothing is declined by a request")
+      (testing "confirming it herself declines the overlapping request"
+        (act mama id "bestaetigen")
+        (is (= "confirmed" (:stay/status (stay id))))
+        (is (= "declined" (:stay/status (stay pend))))
+        (is (= fewo/auto-decline-note (:stay/decision-note (stay pend))))))))
 
 (deftest write-time-check-test
   (testing "a confirmed stay that appears between check and write blocks the insert"
     (let [user  {:id (random-uuid) :email "ben@example.com" :name "Ben" :approver? false}
-          mk    (fn [status] (-> (fewo/parse-request {:arrival (day 300) :departure (day 303)
-                                                      :guests "1" :guest-names "x"}
-                                                     (assoc user :approver? (= status "confirmed")))
-                                 :stay))
-          first (fewo/create-stay! *ctx* (mk "confirmed") [] user)
-          again (fewo/create-stay! *ctx* (mk "confirmed") [] user)]
-      (is (= :ok (:result first)))
-      (is (= :conflict (:result again))))))
+          mk    #(:stay (fewo/parse-request {:arrival (day 300) :departure (day 303)
+                                             :guests "1" :guest-names "x"}
+                                            user))
+          first (fewo/create-stay! *ctx* (assoc (mk) :stay/status "confirmed"))
+          again (fewo/create-stay! *ctx* (mk))]
+      (is (= :ok first))
+      (is (= :conflict again)))))
 
 (deftest stay-page-test
   (let [ben  (member "ben@example.com")
@@ -232,16 +242,21 @@
             (is (= 2 (count (mails-since n))))
             (is (not (str/includes? (:text (last @sent)) "http"))
                 "Sabine has no login, so no link")))))
-    (testing "an approver's own stay: confirmed at once, Sabine is told"
-      (let [n (count @sent)]
-        (submit mama {:arrival (day 720) :departure (day 722) :guests "1" :guest-names "Mama"})
-        (is (= ["sabine@example.com"] (map first (mails-since n))))))
+    (testing "an approver's own request goes to the other approver; confirming it tells Sabine"
+      (let [n  (count @sent)
+            id (stay-id (submit mama {:arrival (day 720) :departure (day 722) :guests "1"
+                                      :guest-names "Mama"}))]
+        (is (= ["oliver@example.com"] (map first (mails-since n))))
+        (let [n (count @sent)]
+          (act mama id "bestaetigen")
+          (is (= ["sabine@example.com"] (map first (mails-since n)))))))
     (testing "declined requests overlapping a confirmation get their own mail"
       (let [a (stay-id (submit ben {:arrival (day 730) :departure (day 735) :guests "1"
                                     :guest-names "x"}))
+            m (stay-id (submit mama {:arrival (day 733) :departure (day 736) :guests "1"
+                                     :guest-names "Mama" :ack "1"}))
             n (count @sent)]
-        (submit mama {:arrival (day 733) :departure (day 736) :guests "1" :guest-names "Mama"
-                      :ack "1"})
+        (act mama m "bestaetigen")
         (is (= #{"sabine@example.com" "ben@example.com"} (set (map first (mails-since n)))))
         (is (some #(str/starts-with? (second %) "Abgelehnt") (mails-since n)))
         (is (= "declined" (:stay/status (stay a))))))))

@@ -329,30 +329,29 @@
   (try (some-> (trimmed s) LocalDate/parse) (catch Exception _ nil)))
 
 (defn parse-request
-  "Form params -> a new stay (not yet saved) plus form-level errors. Approvers
-  can enter a stay for someone else (`for-name`, optional `for-email`); their
-  stays are confirmed at once."
+  "Form params -> a new stay (not yet saved) plus form-level errors. Every new
+  stay is a request, also an approver's own: approvers confirm it on the stay
+  page like any other. Approvers can enter a request for someone else
+  (`for-name`, optional `for-email`)."
   [params user]
   (let [for-name   (when (:approver? user) (trimmed (:for-name params)))
         for-email  (some-> (when for-name (trimmed (:for-email params))) str/lower-case)
         guests     (some-> (trimmed (:guests params)) parse-long)
         at         (now)
-        stay       (cond-> {:xt/id               (random-uuid)
+        stay       {:xt/id               (random-uuid)
                             :stay/apartment      apartment
                             :stay/arrival        (parse-date (:arrival params))
                             :stay/departure      (parse-date (:departure params))
                             :stay/guests         guests
                             :stay/guest-names    (trimmed (:guest-names params))
                             :stay/note           (trimmed (:note params))
-                            :stay/status         (if (:approver? user) "confirmed" "requested")
+                            :stay/status         "requested"
                             :stay/requester-name (or for-name (:name user))
                             :stay/requester-email (if for-name for-email (:email user))
                             :stay/requester-user (when-not for-name (:id user))
                             :stay/source         "family"
                             :stay/created-at     at
-                            :stay/created-by     (:id user)}
-                     (:approver? user) (assoc :stay/decided-by (:id user)
-                                              :stay/decided-at at))]
+                            :stay/created-by     (:id user)}]
     {:stay   (into {} (remove (comp nil? val)) stay)
      :errors (cond-> []
                (and guests (> guests 50))            (conj :guests)
@@ -375,9 +374,10 @@
         v         #(get params % "")]
     (render {:user user :title "Anfrage"}
             [:section.intro
-             [:h1 (if approver? "Aufenthalt eintragen" "Aufenthalt anfragen")]
+             [:h1 "Aufenthalt anfragen"]
              [:p.lede (if approver?
-                        "Als Freigeberin bzw. Freigeber trägst du Aufenthalte direkt als bestätigt ein."
+                        (str "Auch deine eigenen Anfragen sind erst einmal nur angefragt. "
+                             "Bestätigen kannst du sie danach selbst, auf der Seite des Aufenthalts.")
                         (str "Die Anfrage geht an die Freigabe. Sobald sie bestätigt ist, "
                              "bekommst du eine E-Mail."))]]
             (when (seq errors)
@@ -393,11 +393,8 @@
                 (if (= 1 (count warnings)) "eine offene Anfrage" "offene Anfragen") ":"]
                [:ul (for [s warnings]
                       [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])]
-               [:p (if approver?
-                     (str "Wenn du den Aufenthalt einträgst, werden diese Anfragen abgelehnt "
-                          "und die Anfragenden bekommen Bescheid.")
-                     (str "Du kannst trotzdem anfragen – die Freigabe entscheidet dann, "
-                          "welcher Aufenthalt stattfindet."))]])
+               [:p "Du kannst trotzdem anfragen – beim Bestätigen wird dann entschieden, "
+                "welcher Aufenthalt stattfindet."]])
             (form {:action "/anfrage" :class "request"
                    :hidden (when (seq warnings) {:ack "1"})}
               [:div.row
@@ -418,7 +415,7 @@
                      [:textarea#note {:name "note" :maxlength 4000} (v :note)])
               (when approver?
                 [:fieldset
-                 [:legend "Für jemand anderen eintragen (freiwillig)"]
+                 [:legend "Für jemand anderen anfragen (freiwillig)"]
                  (field "for-name" "Name"
                         [:input#for-name {:type "text" :name "for-name" :maxlength 200
                                           :value (v :for-name)}]
@@ -428,11 +425,7 @@
                         "Nur wenn die Person über den Aufenthalt Bescheid bekommen soll.")])
               [:div.actions
                [:button.primary {:type "submit"}
-                (cond
-                  (and approver? (seq warnings)) "Trotzdem eintragen und Anfragen ablehnen"
-                  approver?                      "Eintragen"
-                  (seq warnings)                 "Trotzdem anfragen"
-                  :else                          "Anfrage senden")]
+                (if (seq warnings) "Trotzdem anfragen" "Anfrage senden")]
                [:a {:href "/"} "Abbrechen"]])
             [:section
              [:h2 "Zur Orientierung: die Belegung"]
@@ -440,15 +433,11 @@
              (cal/calendar (all-stays ctx) today calendar-months)])))
 
 (defn create-stay!
-  "Saves a new stay and returns {:result :ok|:conflict, :declined [stays]}.
-  A confirmed stay (entered by an approver) declines the pending requests it
-  overlaps in the same transaction."
-  [ctx {:keys [xt/id stay/arrival stay/departure stay/status] :as stay} to-decline user]
-  {:result   (execute! ctx (concat [(assert-no-confirmed-overlap id arrival departure)
-                                    [:put-docs :stay stay]]
-                                   (when (= "confirmed" status)
-                                     (decline-ops to-decline user (:stay/created-at stay)))))
-   :declined (when (= "confirmed" status) to-decline)})
+  "Saves a new request. Returns :ok, or :conflict when a confirmed stay
+  appeared on these dates in the meantime."
+  [ctx {:keys [xt/id stay/arrival stay/departure] :as stay}]
+  (execute! ctx [(assert-no-confirmed-overlap id arrival departure)
+                 [:put-docs :stay stay]]))
 
 (defn user-name
   "Display name of a user id (for the audit lines and mails)."
@@ -501,10 +490,8 @@
             :let [stay (get-stay ctx id)]]
       (send-mails! ctx stay (mail/plan :declined stay cfg (:email user)) :actor (:name user)))))
 
-(defn after-create! [ctx stay declined]
-  (if (= "confirmed" (:stay/status stay))
-    (notify! ctx :confirmed (:xt/id stay) declined)
-    (notify! ctx :requested (:xt/id stay))))
+(defn after-create! [ctx stay]
+  (notify! ctx :requested (:xt/id stay)))
 
 (defn submit-request [{:keys [fewo/user params] :as ctx}]
   (let [{:keys [stay errors]} (parse-request params user)
@@ -522,20 +509,18 @@
       (request-page ctx :warnings warnings)
 
       :else
-      (let [{:keys [result declined]} (create-stay! ctx stay warnings user)]
-        (if (= :conflict result)
-          (-> (request-page ctx :errors [:conflict]) (assoc :status 409))
-          (do (after-create! ctx stay declined)
-              {:status  303
-               :headers {"location" (str (stay-url stay) "?ok="
-                                         (if (= "confirmed" (:stay/status stay))
-                                           "eingetragen" "angefragt"))}}))))))
+      (if (= :conflict (create-stay! ctx stay))
+        (-> (request-page ctx :errors [:conflict]) (assoc :status 409))
+        (do (after-create! ctx stay)
+            {:status  303
+             :headers {"location" (str (stay-url stay) "?ok="
+                                       (if (:approver? user) "angefragt-freigabe" "angefragt"))}})))))
 
 ;;; Stay page ----------------------------------------------------------------------
 
 (def ok-texts
   {"angefragt"   "Deine Anfrage ist eingegangen. Die Freigabe bekommt eine E-Mail."
-   "eingetragen" "Der Aufenthalt ist eingetragen und bestätigt."
+   "angefragt-freigabe" "Die Anfrage ist eingetragen. Bestätigen kannst du sie unten."
    "bestaetigt"  "Der Aufenthalt ist bestätigt."
    "abgelehnt"   "Die Anfrage ist abgelehnt."
    "storniert"   "Der Aufenthalt ist storniert."
