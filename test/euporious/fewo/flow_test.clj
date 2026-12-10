@@ -134,3 +134,71 @@
     (is (str/includes? (:body (request ben :get fewo-host (str "/aufenthalt/" id))) "angefragt"))
     (is (= 404 (:status (request ben :get fewo-host (str "/aufenthalt/" (random-uuid))))))
     (is (= 303 (:status (request (client) :get fewo-host (str "/aufenthalt/" id)))))))
+
+(defn act
+  "Posts one of the stay actions (bestaetigen, ablehnen, …) as `c`."
+  [c id verb & [params]]
+  (request c :post fewo-host (str "/aufenthalt/" id "/" verb)
+           :token (token c fewo-host (str "/aufenthalt/" id))
+           :params params))
+
+(deftest approver-actions-test
+  (let [ben  (member "ben@example.com")
+        anna (member "anna@example.com")
+        mama (member "mama@example.com")
+        req  (fn [c from to] (stay-id (submit c {:arrival (day from) :departure (day to) :guests "2"
+                                                 :guest-names "x" :ack "1"})))
+        a    (req ben 500 505)
+        b    (req anna 503 508)
+        c    (req anna 505 507)]
+    (testing "a non-approver can neither confirm nor decline, not even their own request"
+      (is (= 403 (:status (act ben a "bestaetigen"))))
+      (is (= 403 (:status (act ben a "ablehnen"))))
+      (is (= 403 (:status (act anna a "bestaetigen"))))
+      (is (= "requested" (:stay/status (stay a)))))
+    (testing "the stay page offers the decision to approvers only"
+      (is (str/includes? (:body (request mama :get fewo-host (str "/aufenthalt/" a))) "Entscheiden"))
+      (is (not (str/includes? (:body (request ben :get fewo-host (str "/aufenthalt/" a))) "Entscheiden")))
+      (is (str/includes? (:body (request mama :get fewo-host (str "/aufenthalt/" a)))
+                         "Bestätigen und 1 Anfrage ablehnen")))
+    (testing "confirming declines the overlapping request, not the changeover one"
+      (let [resp (act mama a "bestaetigen" {:note "Viel Spaß!"})]
+        (is (str/ends-with? (location resp) "?ok=bestaetigt"))
+        (is (= "confirmed" (:stay/status (stay a))))
+        (is (= "Viel Spaß!" (:stay/decision-note (stay a))))
+        (is (= (:uid (session mama)) (:stay/decided-by (stay a))))
+        (is (= "declined" (:stay/status (stay b))))
+        (is (= "requested" (:stay/status (stay c))))))
+    (testing "a final status cannot be decided again"
+      (is (= 403 (:status (act mama b "bestaetigen"))))
+      (is (= 403 (:status (act mama a "ablehnen")))))
+    (testing "declining with a reason"
+      (act mama c "ablehnen" {:note "Da sind wir selbst dort."})
+      (is (= "declined" (:stay/status (stay c))))
+      (is (= "Da sind wir selbst dort." (:stay/decision-note (stay c)))))))
+
+(deftest confirm-write-time-check-test
+  (testing "confirm! re-checks overlaps when writing, not only on the page"
+    (let [ben  (member "ben@example.com")
+          mama {:id (random-uuid) :email "mama@example.com" :approver? true}
+          a    (stay (stay-id (submit ben {:arrival (day 600) :departure (day 604) :guests "1"
+                                           :guest-names "x"})))
+          b    (stay (stay-id (submit ben {:arrival (day 602) :departure (day 606) :guests "1"
+                                           :guest-names "x" :ack "1"})))]
+      ;; Both pages were rendered while both were pending; now a is confirmed …
+      (is (= :ok (:result (fewo/confirm! *ctx* a mama nil))))
+      ;; … and confirming b (from a page rendered before) must fail.
+      (is (= :overlaps-confirmed (:result (fewo/confirm! *ctx* b mama nil))))
+      (is (= "declined" (:stay/status (stay (:xt/id b)))))
+      (testing "and the ASSERT catches what the pre-check cannot see"
+        (let [c (stay (stay-id (submit ben {:arrival (day 610) :departure (day 612) :guests "1"
+                                            :guest-names "x"})))
+              d (stay (stay-id (submit ben {:arrival (day 611) :departure (day 613) :guests "1"
+                                            :guest-names "x" :ack "1"})))]
+          (with-redefs [fewo/all-stays (constantly [c])]
+            (fewo/confirm! *ctx* c mama nil))
+          (is (= "confirmed" (:stay/status (stay (:xt/id c)))))
+          ;; the pre-check sees no confirmed stay (as if read before c was confirmed)
+          (is (= :conflict (:result (with-redefs [fewo/all-stays (constantly [d])]
+                                      (fewo/confirm! *ctx* d mama nil)))))
+          (is (= "requested" (:stay/status (stay (:xt/id d))))))))))

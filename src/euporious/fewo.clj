@@ -74,7 +74,10 @@
   [{:keys [status] :as _ctx}]
   (assoc (render {:title "Fehler"}
                  [:section.narrow
-                  [:h1 (if (= status 404) "Diese Seite gibt es nicht." "Da ist etwas schiefgegangen.")]
+                  [:h1 (case status
+                         404 "Diese Seite gibt es nicht."
+                         403 "Das darfst du leider nicht."
+                         "Da ist etwas schiefgegangen.")]
                   [:p [:a {:href "/"} "Zum Kalender"]]])
          :status status))
 
@@ -491,10 +494,44 @@
     (when-some [email (user-email ctx uid)]
       (or (config/member-name config email) email))))
 
+(defn- stay-ref [s]
+  [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)])
+
+(defn approver-panel
+  "Confirm (declining overlapping requests in the same step) or decline."
+  [stay stays]
+  (let [{:keys [error to-decline]} (rules/confirm-check stay stays)
+        action (fn [verb] (str (stay-url stay) "/" verb))]
+    [:section.panel
+     [:h2 "Entscheiden"]
+     (if error
+       [:p.hint "Bestätigen geht erst, wenn der Zeitraum frei ist (siehe oben). "
+        "Ablehnen ist jederzeit möglich."]
+       (form {:action (action "bestaetigen")}
+         (when (seq to-decline)
+           [:div.warn
+            [:strong "Beim Bestätigen werden diese überschneidenden Anfragen abgelehnt:"]
+            [:ul (for [s to-decline] [:li (stay-ref s)])]
+            [:p "Die Anfragenden bekommen jeweils eine E-Mail."]])
+         [:label {:for "confirm-note"} "Nachricht an " (:stay/requester-name stay) " (freiwillig)"]
+         [:textarea#confirm-note {:name "note" :maxlength 4000}]
+         [:div.buttons
+          [:button.primary {:type "submit"}
+           (if (seq to-decline)
+             (str "Bestätigen und " (count to-decline)
+                  (if (= 1 (count to-decline)) " Anfrage" " Anfragen") " ablehnen")
+             "Bestätigen")]]))
+     (form {:action (action "ablehnen")}
+       [:label {:for "decline-note"} "Begründung für die Ablehnung (freiwillig)"]
+       [:textarea#decline-note {:name "note" :maxlength 4000}]
+       [:div.buttons [:button.danger {:type "submit"} "Ablehnen"]])]))
+
 (defn stay-actions
-  "Hook for the action forms on the stay page."
-  [_ctx _stay _roles _stays]
-  nil)
+  "The action forms the signed-in user may use on `stay`."
+  [_ctx stay roles stays]
+  (let [actions (rules/actions stay roles)]
+    (when (some #{:confirm :decline} actions)
+      (approver-panel stay stays))))
 
 (defn stay-page [{:keys [fewo/user path-params params] :as ctx}]
   (if-some [stay (get-stay ctx (:id path-params))]
@@ -524,7 +561,7 @@
                    [:dd (fmt/date-time at)
                     (when-some [n (user-name ctx (:stay/decided-by stay))] (str " von " n))]])
                 (when-some [note (:stay/decision-note stay)]
-                  [:<> [:dt "Begründung"] [:dd.note note]])
+                  [:<> [:dt "Anmerkung"] [:dd.note note]])
                 (when-some [at (:stay/cancelled-at stay)]
                   [:<> [:dt (fmt/status stay)]
                    [:dd (fmt/date-time at)
@@ -543,6 +580,82 @@
                         [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])]])
               (stay-actions ctx stay roles stays)))
     (on-error (assoc ctx :status 404))))
+
+;;; Decisions ----------------------------------------------------------------------
+
+(defn after-decision!
+  "Hook for what follows a status change (the notification mails).
+  `event` is :confirmed, :declined, :withdrawn or :cancelled."
+  [_ctx _event _stay _declined]
+  nil)
+
+(defn- back-to [stay query]
+  {:status 303 :headers {"location" (str (stay-url stay) "?" query)}})
+
+(defn- forbidden [ctx]
+  (on-error (assoc ctx :status 403)))
+
+(defn with-stay
+  "Loads the stay of the route, 404 if there is none; calls (f stay roles)."
+  [{:keys [fewo/user path-params] :as ctx} f]
+  (if-some [stay (get-stay ctx (:id path-params))]
+    (f stay (rules/roles user stay))
+    (on-error (assoc ctx :status 404))))
+
+(defn confirm!
+  "Confirms `stay` and declines the pending requests overlapping it, in one
+  transaction guarded by ASSERTs (re-checked at write time, not only when the
+  page was rendered). Returns {:result :ok|:conflict|<rules error>, :declined}."
+  [ctx {:keys [xt/id stay/arrival stay/departure] :as stay} user note]
+  (let [stays (all-stays ctx)
+        {:keys [error to-decline]} (rules/confirm-check stay stays)
+        at    (now)]
+    (if error
+      {:result error}
+      {:result   (execute! ctx (concat [(assert-status id "requested")
+                                        (assert-no-confirmed-overlap id arrival departure)
+                                        [:patch-docs :stay
+                                         (cond-> {:xt/id           id
+                                                  :stay/status     "confirmed"
+                                                  :stay/decided-by (:id user)
+                                                  :stay/decided-at at}
+                                           note (assoc :stay/decision-note note))]]
+                                       (decline-ops to-decline user at)))
+       :declined to-decline})))
+
+(defn confirm [{:keys [fewo/user params] :as ctx}]
+  (with-stay ctx
+    (fn [stay roles]
+      (if-not (rules/may-transition? stay "confirmed" roles)
+        (forbidden ctx)
+        (let [{:keys [result declined]} (confirm! ctx stay user (trimmed (:note params)))]
+          (case result
+            :ok (do (after-decision! ctx :confirmed (get-stay ctx (:xt/id stay)) declined)
+                    (back-to stay "ok=bestaetigt"))
+            :overlaps-confirmed (back-to stay "error=overlaps-confirmed")
+            (back-to stay "error=conflict")))))))
+
+(defn set-status!
+  "requested -> declined/cancelled or confirmed -> cancelled, guarded by an
+  ASSERT on the status the decision was based on."
+  [ctx {:keys [xt/id stay/status]} to user note]
+  (let [at (now)]
+    (execute! ctx [(assert-status id status)
+                   [:patch-docs :stay
+                    (cond-> {:xt/id id :stay/status to}
+                      (= "declined" to)  (assoc :stay/decided-by (:id user) :stay/decided-at at)
+                      (= "cancelled" to) (assoc :stay/cancelled-by (:id user) :stay/cancelled-at at)
+                      note               (assoc :stay/decision-note note))]])))
+
+(defn decline [{:keys [fewo/user params] :as ctx}]
+  (with-stay ctx
+    (fn [stay roles]
+      (if-not (rules/may-transition? stay "declined" roles)
+        (forbidden ctx)
+        (if (= :ok (set-status! ctx stay "declined" user (trimmed (:note params))))
+          (do (after-decision! ctx :declined (get-stay ctx (:xt/id stay)) nil)
+              (back-to stay "ok=abgelehnt"))
+          (back-to stay "error=conflict"))))))
 
 ;;; Routes -----------------------------------------------------------------------
 
@@ -566,7 +679,9 @@
             ["/robots.txt"  {:get robots}]
             ["" {:middleware [wrap-signed-in]}
              ["/anfrage"        {:get request-page :post submit-request}]
-             ["/aufenthalt/:id" {:get stay-page}]]]})
+             ["/aufenthalt/:id" {:get stay-page}]
+             ["/aufenthalt/:id/bestaetigen" {:post confirm}]
+             ["/aufenthalt/:id/ablehnen"    {:post decline}]]]})
 
 (defn allowed-emails
   "The sign-in allowlist: FEWO_EMAILS only. Approvers missing from it are a
