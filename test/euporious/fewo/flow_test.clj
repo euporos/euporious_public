@@ -5,7 +5,7 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [euporious.fewo :as fewo]
             [euporious.fewo.rules :as rules]
-            [euporious.site-client :refer [*ctx* client fewo-host location request
+            [euporious.site-client :refer [*ctx* client fewo-host location request sent
                                            session session-token sign-in token
                                            with-system]]))
 
@@ -202,3 +202,72 @@
           (is (= :conflict (:result (with-redefs [fewo/all-stays (constantly [d])]
                                       (fewo/confirm! *ctx* d mama nil)))))
           (is (= "requested" (:stay/status (stay (:xt/id d))))))))))
+
+(defn mails-since
+  "[to subject] of the mails sent since `n`."
+  [n]
+  (mapv (juxt :to :subject) (drop n @sent)))
+
+(deftest mails-test
+  (let [ben  (member "ben@example.com")
+        mama (member "mama@example.com")]
+    (testing "a new request goes to both approvers, with the link to the stay"
+      (let [n    (count @sent)
+            id   (stay-id (submit ben {:arrival (day 700) :departure (day 702) :guests "2"
+                                       :guest-names "Ben und Clara"}))
+            ms   (drop n @sent)]
+        (is (= #{"mama@example.com" "oliver@example.com"} (set (map :to ms))))
+        (is (every? #(str/starts-with? (:subject %) "Neue Anfrage: Ben Beispiel") ms))
+        (is (every? #(str/includes? (:text %) (str "https://" fewo-host "/aufenthalt/" id)) ms))
+        (is (= 2 (count (:stay/mails (stay id)))))
+        (testing "confirming sends exactly two mails: requester and Sabine"
+          (let [n (count @sent)]
+            (act mama id "bestaetigen")
+            (is (= [["ben@example.com" true] ["sabine@example.com" true]]
+                   (map (fn [[to subj]]
+                          [to (str/starts-with? subj (if (= to "ben@example.com")
+                                                       "Bestätigt: Ferienwohnung"
+                                                       "Familienwohnung belegt:"))])
+                        (mails-since n))))
+            (is (= 2 (count (mails-since n))))
+            (is (not (str/includes? (:text (last @sent)) "http"))
+                "Sabine has no login, so no link")))))
+    (testing "an approver's own stay: confirmed at once, Sabine is told"
+      (let [n (count @sent)]
+        (submit mama {:arrival (day 720) :departure (day 722) :guests "1" :guest-names "Mama"})
+        (is (= ["sabine@example.com"] (map first (mails-since n))))))
+    (testing "declined requests overlapping a confirmation get their own mail"
+      (let [a (stay-id (submit ben {:arrival (day 730) :departure (day 735) :guests "1"
+                                    :guest-names "x"}))
+            n (count @sent)]
+        (submit mama {:arrival (day 733) :departure (day 736) :guests "1" :guest-names "Mama"
+                      :ack "1"})
+        (is (= #{"sabine@example.com" "ben@example.com"} (set (map first (mails-since n)))))
+        (is (some #(str/starts-with? (second %) "Abgelehnt") (mails-since n)))
+        (is (= "declined" (:stay/status (stay a))))))))
+
+(deftest failed-mail-test
+  (let [ben  (member "ben@example.com")
+        mama (member "mama@example.com")
+        id   (stay-id (submit ben {:arrival (day 800) :departure (day 801) :guests "1"
+                                   :guest-names "Ben"}))]
+    (with-redefs [euporious.email/send-email
+                  (fn [_ opts] (if (= "sabine@example.com" (:to opts))
+                                 false
+                                 (do (swap! sent conj opts) true)))]
+      (act mama id "bestaetigen"))
+    (testing "the confirmation is saved even though a mail failed"
+      (is (= "confirmed" (:stay/status (stay id)))))
+    (testing "the failure is recorded and shown, with resend for approvers only"
+      (is (= [["confirmed-notify" "sabine@example.com"]] (euporious.fewo.mail/failed (stay id))))
+      (let [page (:body (request mama :get fewo-host (str "/aufenthalt/" id)))]
+        (is (str/includes? page "konnten nicht verschickt werden"))
+        (is (str/includes? page "Noch einmal senden")))
+      (is (not (str/includes? (:body (request ben :get fewo-host (str "/aufenthalt/" id)))
+                              "Noch einmal senden")))
+      (is (= 403 (:status (act ben id "erneut-senden")))))
+    (testing "resending delivers it and clears the notice"
+      (let [n (count @sent)]
+        (is (str/ends-with? (location (act mama id "erneut-senden")) "?ok=gesendet"))
+        (is (= [["sabine@example.com"]] (map (comp vector first) (mails-since n))))
+        (is (= [] (euporious.fewo.mail/failed (stay id))))))))

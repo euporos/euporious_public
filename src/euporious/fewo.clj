@@ -10,10 +10,13 @@
   Like euporious.family: own page frame and CSS, nothing from third parties,
   no JavaScript; every state change is a POST with the CSRF token."
   (:require [clojure.string :as str]
+            [clojure.tools.logging :as log]
             [com.biffweb.xtdb :as biff.xtdb]
+            [euporious.email :as email]
             [euporious.fewo.calendar :as cal]
             [euporious.fewo.config :as config]
             [euporious.fewo.fmt :as fmt]
+            [euporious.fewo.mail :as mail]
             [euporious.fewo.rules :as rules]
             [euporious.ui :as ui]
             [ring.middleware.anti-forgery :as csrf]
@@ -281,7 +284,8 @@
    :guest-names         "Bitte die Namen der Gäste angeben."
    :for-email           "Die E-Mail-Adresse der anderen Person sieht nicht richtig aus."
    :overlaps-confirmed  "In diesem Zeitraum ist die Wohnung schon fest belegt."
-   :conflict            "Inzwischen hat sich die Belegung geändert. Bitte prüfe die Angaben noch einmal."})
+   :conflict            "Inzwischen hat sich die Belegung geändert. Bitte prüfe die Angaben noch einmal."
+   :mail                "Die E-Mails konnten wieder nicht verschickt werden. Bitte später noch einmal versuchen."})
 
 ;;; Overview ---------------------------------------------------------------------
 
@@ -446,10 +450,61 @@
                                      (decline-ops to-decline user (:stay/created-at stay)))))
    :declined (when (= "confirmed" status) to-decline)})
 
-(defn after-create!
-  "Hook for what follows a new stay (the notification mails)."
-  [_ctx _stay _declined]
-  nil)
+(defn user-name
+  "Display name of a user id (for the audit lines and mails)."
+  [ctx uid]
+  (when uid
+    (when-some [email (user-email ctx uid)]
+      (or (config/member-name (config/from-ctx ctx) email) email))))
+
+(defn send-mails!
+  "Sends the [kind to] mails for `stay`, then records every attempt on the stay
+  (:stay/mails). The state change is already saved when this runs, so a
+  failed mail never loses it: it is logged, shown on the stay page, and an
+  approver can send it again."
+  [{:keys [euporious/base-url] :as ctx} stay pairs & {:keys [actor]}]
+  (when (seq pairs)
+    (let [cfg      (config/from-ctx ctx)
+          overlaps (delay (rules/request-warnings stay (all-stays ctx)))
+          entries  (vec (for [[kind to] pairs]
+                          (let [m  (mail/render kind stay
+                                                {:url      (when (config/member? cfg to)
+                                                             (str base-url (stay-url stay)))
+                                                 :overlaps (when (= "request" kind) @overlaps)
+                                                 :actor    actor})
+                                ok (try
+                                     (boolean (email/send-email ctx (assoc m :to to)))
+                                     (catch Exception e
+                                       (log/error e "fewo: sending failed")
+                                       false))]
+                            (when-not ok
+                              (log/error "fewo: mail" kind "to" to "for stay" (:xt/id stay) "failed"))
+                            {:kind kind :to to :ok ok :at (now)})))]
+      (try
+        (let [current (get-stay ctx (:xt/id stay))]
+          (biff.xtdb/execute-tx ctx [[:patch-docs :stay
+                                      {:xt/id      (:xt/id stay)
+                                       :stay/mails (into (vec (:stay/mails current)) entries)}]]))
+        (catch Exception e
+          (log/error e "fewo: could not record the mails on stay" (:xt/id stay))))
+      entries)))
+
+(defn notify!
+  "The mails for `event` on the stay with `id` (re-read, so the texts show
+  what was saved). `declined`: requests declined in the same step, each gets
+  its own mail."
+  [{:keys [fewo/user] :as ctx} event id & [declined]]
+  (let [cfg (config/from-ctx ctx)]
+    (when-some [stay (get-stay ctx id)]
+      (send-mails! ctx stay (mail/plan event stay cfg (:email user)) :actor (:name user)))
+    (doseq [{:keys [xt/id]} declined
+            :let [stay (get-stay ctx id)]]
+      (send-mails! ctx stay (mail/plan :declined stay cfg (:email user))))))
+
+(defn after-create! [ctx stay declined]
+  (if (= "confirmed" (:stay/status stay))
+    (notify! ctx :confirmed (:xt/id stay) declined)
+    (notify! ctx :requested (:xt/id stay))))
 
 (defn submit-request [{:keys [fewo/user params] :as ctx}]
   (let [{:keys [stay errors]} (parse-request params user)
@@ -487,13 +542,6 @@
    "zurueckgezogen" "Die Anfrage ist zurückgezogen."
    "gesendet"    "Die E-Mails sind noch einmal verschickt."})
 
-(defn user-name
-  "Display name of a user id (for the audit lines)."
-  [{:keys [fewo/config] :as ctx} uid]
-  (when uid
-    (when-some [email (user-email ctx uid)]
-      (or (config/member-name config email) email))))
-
 (defn- stay-ref [s]
   [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)])
 
@@ -526,12 +574,27 @@
        [:textarea#decline-note {:name "note" :maxlength 4000}]
        [:div.buttons [:button.danger {:type "submit"} "Ablehnen"]])]))
 
+(defn failed-mails-panel
+  "Mails whose last attempt failed; approvers can send them again."
+  [stay roles]
+  (when-some [failed (seq (mail/failed stay))]
+    (when (seq roles)
+      [:div.alert
+       [:strong "Diese E-Mails konnten nicht verschickt werden:"]
+       [:ul (for [[kind to] failed] [:li (mail/kind-label kind) " an " to])]
+       (if (contains? roles :approver)
+         (form {:action (str (stay-url stay) "/erneut-senden")}
+           [:button.secondary {:type "submit"} "Noch einmal senden"])
+         [:p "Die Freigabe sieht das hier auch und kann sie noch einmal senden."])])))
+
 (defn stay-actions
   "The action forms the signed-in user may use on `stay`."
   [_ctx stay roles stays]
   (let [actions (rules/actions stay roles)]
-    (when (some #{:confirm :decline} actions)
-      (approver-panel stay stays))))
+    [:<>
+     (failed-mails-panel stay roles)
+     (when (some #{:confirm :decline} actions)
+       (approver-panel stay stays))]))
 
 (defn stay-page [{:keys [fewo/user path-params params] :as ctx}]
   (if-some [stay (get-stay ctx (:id path-params))]
@@ -584,10 +647,10 @@
 ;;; Decisions ----------------------------------------------------------------------
 
 (defn after-decision!
-  "Hook for what follows a status change (the notification mails).
-  `event` is :confirmed, :declined, :withdrawn or :cancelled."
-  [_ctx _event _stay _declined]
-  nil)
+  "The notification mails after a status change. `event` is :confirmed,
+  :declined, :withdrawn or :cancelled."
+  [ctx event stay declined]
+  (notify! ctx event (:xt/id stay) declined))
 
 (defn- back-to [stay query]
   {:status 303 :headers {"location" (str (stay-url stay) "?" query)}})
@@ -657,6 +720,16 @@
               (back-to stay "ok=abgelehnt"))
           (back-to stay "error=conflict"))))))
 
+(defn resend [ctx]
+  (with-stay ctx
+    (fn [stay roles]
+      (if-not (contains? roles :approver)
+        (forbidden ctx)
+        (let [actor   (when (= "cancelled" (:stay/status stay))
+                        (user-name ctx (:stay/cancelled-by stay)))
+              entries (send-mails! ctx stay (mail/failed stay) :actor actor)]
+          (back-to stay (if (every? :ok entries) "ok=gesendet" "error=mail")))))))
+
 ;;; Routes -----------------------------------------------------------------------
 
 (defn home
@@ -681,7 +754,8 @@
              ["/anfrage"        {:get request-page :post submit-request}]
              ["/aufenthalt/:id" {:get stay-page}]
              ["/aufenthalt/:id/bestaetigen" {:post confirm}]
-             ["/aufenthalt/:id/ablehnen"    {:post decline}]]]})
+             ["/aufenthalt/:id/ablehnen"    {:post decline}]
+             ["/aufenthalt/:id/erneut-senden" {:post resend}]]]})
 
 (defn allowed-emails
   "The sign-in allowlist: FEWO_EMAILS only. Approvers missing from it are a
