@@ -11,10 +11,14 @@
   no JavaScript; every state change is a POST with the CSRF token."
   (:require [clojure.string :as str]
             [com.biffweb.xtdb :as biff.xtdb]
+            [euporious.fewo.calendar :as cal]
             [euporious.fewo.config :as config]
+            [euporious.fewo.fmt :as fmt]
+            [euporious.fewo.rules :as rules]
             [euporious.ui :as ui]
             [ring.middleware.anti-forgery :as csrf]
-            [rum.core :as rum]))
+            [rum.core :as rum])
+  (:import [java.time LocalDate]))
 
 (def site-name "Bickels Ferienwohnung Familie")
 (def code-minutes 10)
@@ -182,13 +186,365 @@
                [:p "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten."]
                [:p "Wenn du keinen Code angefordert hast, kannst du diese E-Mail einfach ignorieren."]]])})
 
-;;; Pages ----------------------------------------------------------------------
+;;; Stays in the database ------------------------------------------------------
 
-(defn overview-page [{:keys [fewo/user]}]
-  (render {:user user}
-          [:section.intro
-           [:h1 "Belegung"]
-           [:p.lede "Hallo " (:name user) "!"]]))
+(def apartment
+  "Only one apartment for now; the key is kept on every stay for later."
+  "familienwohnung")
+
+(defn- q-node
+  "Queries the XTDB node directly instead of Biff's pg-wire connection pool.
+  `SELECT *` on a table whose documents gain attributes over time (a stay gets
+  :stay/decided-by, :stay/mails, … later) changes the result type, and the
+  pool's cached prepared statement then fails with \"cached plan must not
+  change result type\" -- which also marks the pooled connection as broken."
+  [ctx query]
+  (biff.xtdb/q (dissoc ctx :biff.xtdb/connection-pool) query))
+
+(defn all-stays [ctx]
+  (q-node ctx {:select [:*] :from [:stay] :where [:= :stay/apartment apartment]}))
+
+(defn get-stay [ctx id]
+  (when-some [id (if (uuid? id) id (parse-uuid (str id)))]
+    (first (q-node ctx {:select [:*] :from [:stay] :where [:= :xt/id id]}))))
+
+(defn- assert-status
+  "Write-time guard: the stay still has the status the decision was based on."
+  [id status]
+  [:sql "ASSERT EXISTS (SELECT 1 FROM stay WHERE _id = ? AND stay$status = ?)" [id status]])
+
+(defn- assert-no-confirmed-overlap
+  "Write-time guard: no other confirmed stay shares a night with [arrival, departure)."
+  [id arrival departure]
+  [:sql (str "ASSERT NOT EXISTS (SELECT 1 FROM stay WHERE stay$apartment = ? "
+             "AND stay$status = 'confirmed' AND _id <> ? "
+             "AND stay$arrival < ? AND stay$departure > ?)")
+   [apartment id departure arrival]])
+
+(defn- execute!
+  "Runs `tx` synchronously. Returns :ok, or :conflict when one of the ASSERTs
+  failed (someone else changed the calendar in the meantime)."
+  [ctx tx]
+  (try
+    (biff.xtdb/execute-tx ctx tx)
+    :ok
+    (catch Exception e
+      (if (= :xtdb/assert-failed (:xtdb.error/code (ex-data e)))
+        :conflict
+        (throw e)))))
+
+(defn- now [] (java.time.ZonedDateTime/now rules/berlin))
+
+(def auto-decline-note "Der Zeitraum ist inzwischen für einen anderen Aufenthalt bestätigt.")
+
+(defn- decline-ops
+  "Declines the overlapping pending requests in the same transaction as a
+  confirmation."
+  [to-decline user at]
+  (mapcat (fn [{:keys [xt/id]}]
+            [(assert-status id "requested")
+             [:patch-docs :stay {:xt/id              id
+                                 :stay/status        "declined"
+                                 :stay/decided-by    (:id user)
+                                 :stay/decided-at    at
+                                 :stay/decision-note auto-decline-note}]])
+          to-decline))
+
+;;; Small view helpers ---------------------------------------------------------
+
+(defn stay-url [stay] (str "/aufenthalt/" (:xt/id stay)))
+
+(defn status-badge [stay]
+  [:span {:class (str "badge " (:stay/status stay))} (fmt/status stay)])
+
+(defn stay-line
+  "One stay in a list: dates, who, people, status."
+  [stay & {:keys [who?]}]
+  [:li
+   [:a {:href (stay-url stay)}
+    [:span.when (fmt/span stay)]
+    (when who? [:span.who (:stay/requester-name stay)])
+    [:span.people (fmt/people (:stay/guests stay))]
+    (status-badge stay)]])
+
+(defn stay-list [stays & opts]
+  [:ul.stays (for [s stays] (apply stay-line s opts))])
+
+(def error-texts
+  {:dates-missing       "Bitte Anreise und Abreise angeben."
+   :departure-not-after "Die Abreise muss nach der Anreise liegen."
+   :arrival-in-past     "Die Anreise liegt in der Vergangenheit."
+   :guests              "Bitte die Anzahl der Personen angeben (1 bis 50)."
+   :guest-names         "Bitte die Namen der Gäste angeben."
+   :for-email           "Die E-Mail-Adresse der anderen Person sieht nicht richtig aus."
+   :overlaps-confirmed  "In diesem Zeitraum ist die Wohnung schon fest belegt."
+   :conflict            "Inzwischen hat sich die Belegung geändert. Bitte prüfe die Angaben noch einmal."})
+
+;;; Overview ---------------------------------------------------------------------
+
+(def calendar-months 12)
+
+(defn overview-page [{:keys [fewo/user] :as ctx}]
+  (let [today  (rules/today)
+        stays  (all-stays ctx)
+        mine   (->> stays
+                    (filter #(contains? (rules/roles (dissoc user :approver?) %) :requester))
+                    (remove #(.isBefore ^LocalDate (:stay/departure %) today))
+                    (sort-by :stay/arrival))
+        open   (->> stays
+                    (filter #(= "requested" (:stay/status %)))
+                    (sort-by :stay/arrival))]
+    (render {:user user}
+            [:section.intro
+             [:h1 "Belegung"]
+             [:p.lede "Hallo " (:name user) "! Hier siehst du, wann die Wohnung belegt "
+              "oder angefragt ist. Ein Klick auf einen Aufenthalt zeigt die Einzelheiten."]
+             [:p [:a.button {:href "/anfrage"} "Aufenthalt anfragen"]]]
+            (cal/legend)
+            (cal/calendar stays today calendar-months)
+            (when (:approver? user)
+              [:section
+               [:h2 "Offene Anfragen"]
+               (if (seq open)
+                 (stay-list open :who? true)
+                 [:p.hint "Keine offenen Anfragen."])])
+            [:section
+             [:h2 "Meine Anfragen"]
+             (if (seq mine)
+               (stay-list mine)
+               [:p.hint "Du hast noch nichts angefragt."])])))
+
+;;; Request form ---------------------------------------------------------------
+
+(defn- trimmed [s] (some-> s str/trim not-empty))
+
+(defn- parse-date [s]
+  (try (some-> (trimmed s) LocalDate/parse) (catch Exception _ nil)))
+
+(defn parse-request
+  "Form params -> a new stay (not yet saved) plus form-level errors. Approvers
+  can enter a stay for someone else (`for-name`, optional `for-email`); their
+  stays are confirmed at once."
+  [params user]
+  (let [for-name   (when (:approver? user) (trimmed (:for-name params)))
+        for-email  (some-> (when for-name (trimmed (:for-email params))) str/lower-case)
+        guests     (some-> (trimmed (:guests params)) parse-long)
+        at         (now)
+        stay       (cond-> {:xt/id               (random-uuid)
+                            :stay/apartment      apartment
+                            :stay/arrival        (parse-date (:arrival params))
+                            :stay/departure      (parse-date (:departure params))
+                            :stay/guests         guests
+                            :stay/guest-names    (trimmed (:guest-names params))
+                            :stay/note           (trimmed (:note params))
+                            :stay/status         (if (:approver? user) "confirmed" "requested")
+                            :stay/requester-name (or for-name (:name user))
+                            :stay/requester-email (if for-name for-email (:email user))
+                            :stay/requester-user (when-not for-name (:id user))
+                            :stay/source         "family"
+                            :stay/created-at     at
+                            :stay/created-by     (:id user)}
+                     (:approver? user) (assoc :stay/decided-by (:id user)
+                                              :stay/decided-at at))]
+    {:stay   (into {} (remove (comp nil? val)) stay)
+     :errors (cond-> []
+               (and guests (> guests 50))            (conj :guests)
+               (nil? (:stay/guest-names stay))       (conj :guest-names)
+               (and for-email (not (re-matches #"[^@\s]+@[^@\s]+\.[^@\s]+" for-email)))
+               (conj :for-email))}))
+
+(defn- field [id label input & [hint]]
+  [:div.field
+   [:label {:for id} label]
+   input
+   (when hint [:p.hint hint])])
+
+(defn request-page
+  "The form; after a submit also its errors, or the overlap warning with a
+  second button to send the request anyway."
+  [{:keys [fewo/user params] :as ctx} & {:keys [errors blocking warnings]}]
+  (let [today     (rules/today)
+        approver? (:approver? user)
+        v         #(get params % "")]
+    (render {:user user :title "Anfrage"}
+            [:section.intro
+             [:h1 (if approver? "Aufenthalt eintragen" "Aufenthalt anfragen")]
+             [:p.lede (if approver?
+                        "Als Freigeberin bzw. Freigeber trägst du Aufenthalte direkt als bestätigt ein."
+                        (str "Die Anfrage geht an die Freigabe. Sobald sie bestätigt ist, "
+                             "bekommst du eine E-Mail."))]]
+            (when (seq errors)
+              [:div.alert
+               [:strong "Das passt so noch nicht:"]
+               [:ul (for [e errors] [:li (error-texts e)])]
+               (when (seq blocking)
+                 [:ul (for [s blocking]
+                        [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])])])
+            (when (seq warnings)
+              [:div.warn
+               [:strong "Für diesen Zeitraum gibt es schon "
+                (if (= 1 (count warnings)) "eine offene Anfrage" "offene Anfragen") ":"]
+               [:ul (for [s warnings]
+                      [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])]
+               [:p (if approver?
+                     (str "Wenn du den Aufenthalt einträgst, werden diese Anfragen abgelehnt "
+                          "und die Anfragenden bekommen Bescheid.")
+                     (str "Du kannst trotzdem anfragen – die Freigabe entscheidet dann, "
+                          "welcher Aufenthalt stattfindet."))]])
+            (form {:action "/anfrage" :class "request"
+                   :hidden (when (seq warnings) {:ack "1"})}
+              [:div.row
+               (field "arrival" "Anreise"
+                      [:input#arrival {:type "date" :name "arrival" :required true
+                                       :min (str today) :value (v :arrival)}])
+               (field "departure" "Abreise"
+                      [:input#departure {:type "date" :name "departure" :required true
+                                         :min (str (.plusDays today 1)) :value (v :departure)}])
+               (field "guests" "Personen"
+                      [:input#guests {:type "number" :name "guests" :required true
+                                      :min 1 :max 50 :inputmode "numeric" :value (v :guests)}])]
+              (field "guest-names" "Wer kommt?"
+                     [:input#guest-names {:type "text" :name "guest-names" :required true
+                                          :maxlength 2000 :value (v :guest-names)
+                                          :placeholder "z. B. Anna, Ben und die beiden Kinder"}])
+              (field "note" "Notiz (freiwillig)"
+                     [:textarea#note {:name "note" :maxlength 4000} (v :note)])
+              (when approver?
+                [:fieldset
+                 [:legend "Für jemand anderen eintragen (freiwillig)"]
+                 (field "for-name" "Name"
+                        [:input#for-name {:type "text" :name "for-name" :maxlength 200
+                                          :value (v :for-name)}]
+                        "Leer lassen, wenn du selbst kommst.")
+                 (field "for-email" "E-Mail-Adresse (freiwillig)"
+                        [:input#for-email {:type "email" :name "for-email" :value (v :for-email)}]
+                        "Nur wenn die Person über den Aufenthalt Bescheid bekommen soll.")])
+              [:div.actions
+               [:button.primary {:type "submit"}
+                (cond
+                  (and approver? (seq warnings)) "Trotzdem eintragen und Anfragen ablehnen"
+                  approver?                      "Eintragen"
+                  (seq warnings)                 "Trotzdem anfragen"
+                  :else                          "Anfrage senden")]
+               [:a {:href "/"} "Abbrechen"]])
+            [:section
+             [:h2 "Zur Orientierung: die Belegung"]
+             (cal/legend)
+             (cal/calendar (all-stays ctx) today calendar-months)])))
+
+(defn create-stay!
+  "Saves a new stay and returns {:result :ok|:conflict, :declined [stays]}.
+  A confirmed stay (entered by an approver) declines the pending requests it
+  overlaps in the same transaction."
+  [ctx {:keys [xt/id stay/arrival stay/departure stay/status] :as stay} to-decline user]
+  {:result   (execute! ctx (concat [(assert-no-confirmed-overlap id arrival departure)
+                                    [:put-docs :stay stay]]
+                                   (when (= "confirmed" status)
+                                     (decline-ops to-decline user (:stay/created-at stay)))))
+   :declined (when (= "confirmed" status) to-decline)})
+
+(defn after-create!
+  "Hook for what follows a new stay (the notification mails)."
+  [_ctx _stay _declined]
+  nil)
+
+(defn submit-request [{:keys [fewo/user params] :as ctx}]
+  (let [{:keys [stay errors]} (parse-request params user)
+        stays    (all-stays ctx)
+        errors   (into errors (rules/request-errors stay stays (rules/today)))
+        warnings (rules/request-warnings stay stays)]
+    (cond
+      (seq errors)
+      (-> (request-page ctx :errors errors
+                        :blocking (when (some #{:overlaps-confirmed} errors)
+                                    (rules/others-overlapping stay stays "confirmed")))
+          (assoc :status 422))
+
+      (and (seq warnings) (not= "1" (:ack params)))
+      (request-page ctx :warnings warnings)
+
+      :else
+      (let [{:keys [result declined]} (create-stay! ctx stay warnings user)]
+        (if (= :conflict result)
+          (-> (request-page ctx :errors [:conflict]) (assoc :status 409))
+          (do (after-create! ctx stay declined)
+              {:status  303
+               :headers {"location" (str (stay-url stay) "?ok="
+                                         (if (= "confirmed" (:stay/status stay))
+                                           "eingetragen" "angefragt"))}}))))))
+
+;;; Stay page ----------------------------------------------------------------------
+
+(def ok-texts
+  {"angefragt"   "Deine Anfrage ist eingegangen. Die Freigabe bekommt eine E-Mail."
+   "eingetragen" "Der Aufenthalt ist eingetragen und bestätigt."
+   "bestaetigt"  "Der Aufenthalt ist bestätigt."
+   "abgelehnt"   "Die Anfrage ist abgelehnt."
+   "storniert"   "Der Aufenthalt ist storniert."
+   "zurueckgezogen" "Die Anfrage ist zurückgezogen."
+   "gesendet"    "Die E-Mails sind noch einmal verschickt."})
+
+(defn user-name
+  "Display name of a user id (for the audit lines)."
+  [{:keys [fewo/config] :as ctx} uid]
+  (when uid
+    (when-some [email (user-email ctx uid)]
+      (or (config/member-name config email) email))))
+
+(defn stay-actions
+  "Hook for the action forms on the stay page."
+  [_ctx _stay _roles _stays]
+  nil)
+
+(defn stay-page [{:keys [fewo/user path-params params] :as ctx}]
+  (if-some [stay (get-stay ctx (:id path-params))]
+    (let [stays     (all-stays ctx)
+          roles     (rules/roles user stay)
+          requested (= "requested" (:stay/status stay))
+          confirmed-overlaps (when requested (rules/others-overlapping stay stays "confirmed"))
+          pending-overlaps   (when (rules/active? stay) (rules/others-overlapping stay stays "requested"))]
+      (render {:user user :title "Aufenthalt"}
+              [:nav.crumbs [:a {:href "/"} "← Zum Kalender"]]
+              (when-some [ok (ok-texts (:ok params))] [:p.ok ok])
+              (when-some [e (error-texts (keyword (:error params)))] [:p.alert e])
+              [:section.stay
+               [:h1 (:stay/requester-name stay) " " (status-badge stay)]
+               [:dl
+                [:dt "Zeitraum"] [:dd (fmt/span stay)]
+                [:dt "Personen"] [:dd (fmt/people (:stay/guests stay))]
+                [:dt "Wer kommt"] [:dd (:stay/guest-names stay)]
+                (when-some [note (:stay/note stay)]
+                  [:<> [:dt "Notiz"] [:dd.note note]])
+                [:dt "Eingetragen"]
+                [:dd (fmt/date-time (:stay/created-at stay))
+                 (when-some [n (user-name ctx (:stay/created-by stay))]
+                   (when (not= n (:stay/requester-name stay)) (str " von " n)))]
+                (when-some [at (:stay/decided-at stay)]
+                  [:<> [:dt (if (= "declined" (:stay/status stay)) "Abgelehnt" "Bestätigt")]
+                   [:dd (fmt/date-time at)
+                    (when-some [n (user-name ctx (:stay/decided-by stay))] (str " von " n))]])
+                (when-some [note (:stay/decision-note stay)]
+                  [:<> [:dt "Begründung"] [:dd.note note]])
+                (when-some [at (:stay/cancelled-at stay)]
+                  [:<> [:dt (fmt/status stay)]
+                   [:dd (fmt/date-time at)
+                    (when-some [n (user-name ctx (:stay/cancelled-by stay))] (str " von " n))]])]]
+              (when (seq confirmed-overlaps)
+                [:div.alert
+                 [:strong "Dieser Zeitraum überschneidet sich mit einem bestätigten Aufenthalt "
+                  "und kann so nicht bestätigt werden:"]
+                 [:ul (for [s confirmed-overlaps]
+                        [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])]])
+              (when (seq pending-overlaps)
+                [:div.warn
+                 [:strong "Überschneidet sich mit "
+                  (if (= 1 (count pending-overlaps)) "einer offenen Anfrage" "offenen Anfragen") ":"]
+                 [:ul (for [s pending-overlaps]
+                        [:li [:a {:href (stay-url s)} (:stay/requester-name s) ": " (fmt/span s)]])]])
+              (stay-actions ctx stay roles stays)))
+    (on-error (assoc ctx :status 404))))
+
+;;; Routes -----------------------------------------------------------------------
 
 (defn home
   "Sign-in when signed out; signed in, the calendar — or the page a mail link
@@ -207,7 +563,10 @@
 
 (def module
   {:routes [["/"            {:get home}]
-            ["/robots.txt"  {:get robots}]]})
+            ["/robots.txt"  {:get robots}]
+            ["" {:middleware [wrap-signed-in]}
+             ["/anfrage"        {:get request-page :post submit-request}]
+             ["/aufenthalt/:id" {:get stay-page}]]]})
 
 (defn allowed-emails
   "The sign-in allowlist: FEWO_EMAILS only. Approvers missing from it are a

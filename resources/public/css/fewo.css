@@ -190,3 +190,172 @@ button.primary, form.stack button, button.secondary, button.danger {
 button.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
 button.danger { background: transparent; color: var(--alert-ink); border: 1px solid color-mix(in srgb, var(--alert-ink) 35%, transparent); }
 button:hover { filter: brightness(1.07); }
+
+a.button {
+  display: inline-block;
+  font-weight: 600;
+  padding: 0.65rem 1.1rem;
+  border-radius: 0.6rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+a.button:hover { filter: brightness(1.07); }
+
+.crumbs { margin: 0.25rem 0 1rem; font-size: 0.95rem; }
+.crumbs a { color: var(--muted); }
+
+/* Calendar ---------------------------------------------------------------- */
+
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; color: var(--muted); font-size: 0.92rem; margin: 0 0 1rem; }
+.legend .key { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: 0.25rem; margin-left: 0.6rem; border: 1px solid var(--line); }
+.legend .key:first-child { margin-left: 0; }
+.legend .key.c { background: var(--booked); border-color: var(--booked); }
+.legend .key.r {
+  background: repeating-linear-gradient(135deg,
+    color-mix(in srgb, var(--requested) 38%, transparent) 0 3px,
+    color-mix(in srgb, var(--requested) 12%, transparent) 3px 7px);
+  border: 1.5px dashed var(--requested);
+}
+.legend .key.x { background: linear-gradient(135deg, transparent 50%, var(--booked) 50%); }
+
+.calendar {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 1.5rem 1.75rem;
+}
+.month h3 { margin: 0 0 0.4rem; }
+table.cal { border-collapse: separate; border-spacing: 2px; width: 100%; table-layout: fixed; }
+.cal th { font-size: 0.75rem; font-weight: 600; color: var(--muted); padding: 0 0 0.15rem; }
+.cal td { padding: 0; }
+.cal td.blank { background: none; }
+.cal .day > a, .cal .day > .cell {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 0.3rem;
+  overflow: hidden;
+  background: var(--card);
+  color: var(--ink);
+  text-decoration: none;
+  border: 1px solid var(--line);
+}
+.cal .day.weekend > a, .cal .day.weekend > .cell { background: color-mix(in srgb, var(--line) 35%, var(--card)); }
+.cal .day.past { opacity: 0.45; }
+.cal .day.today > a, .cal .day.today > .cell { outline: 2px solid var(--today); outline-offset: -1px; }
+.cal .num {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  z-index: 1;
+}
+/* Upper-left half = night before (morning), lower-right half = night from
+   this day (afternoon). */
+.cal .half { position: absolute; inset: 0; }
+.cal .half.am { clip-path: polygon(0 0, 100% 0, 0 100%); }
+.cal .half.pm { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+.cal .am-c .half.am, .cal .pm-c .half.pm { background: var(--booked); }
+.cal .am-r .half.am, .cal .pm-r .half.pm {
+  background: repeating-linear-gradient(135deg,
+    color-mix(in srgb, var(--requested) 38%, transparent) 0 3px,
+    color-mix(in srgb, var(--requested) 12%, transparent) 3px 7px);
+}
+.cal .am-c.pm-c .num { color: var(--booked-ink); font-weight: 600; }
+.cal .am-r.pm-r > a { border: 1.5px dashed var(--requested); }
+.cal .day > a:hover { border-color: var(--accent); }
+
+.month-stays { list-style: none; margin: 0.45rem 0 0; padding: 0; font-size: 0.88rem; }
+.month-stays a { display: flex; align-items: center; gap: 0.45rem; color: var(--ink); text-decoration: none; padding: 0.12rem 0; }
+.month-stays a:hover .who { text-decoration: underline; }
+.month-stays .chip { width: 0.7rem; height: 0.7rem; border-radius: 0.15rem; flex: none; background: var(--booked); }
+.month-stays .st-r .chip {
+  background: color-mix(in srgb, var(--requested) 20%, transparent);
+  border: 1.5px dashed var(--requested);
+}
+.month-stays .who { font-weight: 600; }
+.month-stays .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.month-stays .tag { font-size: 0.78rem; color: var(--muted); font-style: italic; }
+
+/* Lists and badges --------------------------------------------------------- */
+
+ul.stays { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; max-width: 46rem; }
+ul.stays a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 0.6rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
+ul.stays a:hover { border-color: var(--accent); }
+ul.stays .when { font-weight: 600; }
+ul.stays .people, ul.stays .who { color: var(--muted); }
+ul.stays .badge { margin-left: auto; }
+
+.badge {
+  display: inline-block;
+  font-family: var(--sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  vertical-align: middle;
+  border: 1px solid transparent;
+}
+.badge.confirmed { background: var(--booked); color: var(--booked-ink); }
+.badge.requested { border: 1.5px dashed var(--requested); color: var(--requested); }
+.badge.declined, .badge.cancelled { background: var(--line); color: var(--muted); }
+
+/* Request form ------------------------------------------------------------- */
+
+form.request { display: grid; gap: 1rem; max-width: 46rem; margin: 0 0 2rem; }
+form.request .row { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+.field { display: grid; gap: 0.3rem; }
+.field .hint { margin: 0; font-size: 0.88rem; }
+fieldset { border: 1px solid var(--line); border-radius: 0.6rem; padding: 0.75rem 1rem 1rem; display: grid; gap: 0.75rem; }
+legend { font-weight: 600; padding: 0 0.3rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+
+/* Stay page --------------------------------------------------------------- */
+
+.stay h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.stay h1 .badge { font-size: 0.95rem; }
+.stay dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.45rem 1.25rem;
+  max-width: 46rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  margin: 1rem 0;
+}
+.stay dt { color: var(--muted); }
+.stay dd { margin: 0; }
+.stay dd.note { white-space: pre-wrap; }
+@media (max-width: 30rem) {
+  .stay dl { grid-template-columns: 1fr; gap: 0.1rem; }
+  .stay dd { margin-bottom: 0.5rem; }
+}
+
+.panel {
+  max-width: 46rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  margin: 1rem 0;
+}
+.panel h2 { margin-top: 0; font-size: 1.15rem; }
+.panel form { display: grid; gap: 0.6rem; margin: 0 0 1rem; }
+.panel form:last-child { margin-bottom: 0; }
+.panel .buttons { display: flex; flex-wrap: wrap; gap: 0.75rem; }
