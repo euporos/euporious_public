@@ -143,14 +143,31 @@
 (def error-messages
   {"invalid-email"  (str "Diese Adresse ist nicht freigeschaltet. Bitte prüfe die Schreibweise "
                          "– oder frag nach, ob sie aufgenommen werden kann.")
-   "send-failed"    "Die E-Mail konnte nicht verschickt werden. Bitte versuch es später noch einmal."
-   "invalid-code"   (str "Der Code stimmt nicht oder ist abgelaufen (er gilt " code-minutes
-                         " Minuten, höchstens drei Versuche). Fordere einfach einen neuen an.")
+   "send-failed"   (str "Die E-Mail konnte nicht verschickt werden. Manchmal kommt sie trotzdem "
+                        "noch an – schau in ein paar Minuten nach. Sonst versuch es in zwei "
+                        "Minuten noch einmal.")
+   "already-sent"  (str "Wir haben dir gerade eben schon einen Code geschickt. Die E-Mail kann "
+                        "ein paar Minuten unterwegs sein – bitte nimm den Code daraus. Einen "
+                        "neuen kannst du nach zwei Minuten anfordern.")
+   "invalid-code"  (fn [{:keys [left]}]
+                     (str "Der Code stimmt nicht. Es gilt immer nur der Code aus der "
+                          "neuesten E-Mail."
+                          (case left
+                            "1" " Du hast noch einen Versuch."
+                            "2" " Du hast noch zwei Versuche."
+                            "")))
+   "code-locked"   (str "Dreimal ein falscher Code – dieser Code ist jetzt gesperrt. Bitte "
+                        "fordere unten einen neuen an und nimm den Code aus dieser neuen E-Mail.")
+   "code-expired"  (str "Der Code ist abgelaufen (er gilt " code-minutes " Minuten). Bitte "
+                        "fordere unten einen neuen an.")
+   "no-code"       (str "Für diese Adresse gibt es gerade keinen gültigen Code. Bitte fordere "
+                        "unten einen neuen an.")
    "not-signed-in"  "Bitte melde dich zuerst an."})
 
 (defn error-alert [{:keys [params]}]
   (when-some [error (:error params)]
-    [:p.alert (get error-messages error "Es ist ein Fehler aufgetreten.")]))
+    (let [msg (get error-messages error "Es ist ein Fehler aufgetreten.")]
+      [:p.alert (if (fn? msg) (msg params) msg)])))
 
 (defn signin-page
   "`?email=` prefills the address field – the QR codes on the Christmas cards
@@ -180,7 +197,8 @@
             [:section.narrow
              [:h1 "Code eingeben"]
              [:p.lede "Wir haben dir einen Code an " [:strong email] " geschickt. "
-              "Er gilt " code-minutes " Minuten."]
+              "Er gilt " code-minutes " Minuten. Hast du mehrere E-Mails bekommen, "
+              "gilt nur der Code aus der neuesten."]
              (form {:action "/_biff/auth/verify-code"
                     :hidden {:email email}
                     :class  "stack"}
@@ -200,7 +218,8 @@
   (let [text (str "Hallo,\n\n"
                   "hier ist dein Code für die Familienvideos:\n\n"
                   code "\n\n"
-                  "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten.\n\n"
+                  "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten.\n"
+                  "Hast du mehrere E-Mails bekommen, gilt nur der Code aus der neuesten.\n\n"
                   "Wenn du keinen Code angefordert hast, kannst du diese E-Mail einfach ignorieren.")]
     {:to      to
      :subject (str "Dein Code für die Familienvideos: " code)
@@ -211,7 +230,8 @@
                  [:p "Hallo,"]
                  [:p "hier ist dein Code für die Familienvideos:"]
                  [:p {:style {:font-size "2rem" :letter-spacing "0.15em" :font-weight "bold"}} code]
-                 [:p "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten."]
+                 [:p "Gib ihn auf der Anmeldeseite ein. Er gilt " code-minutes " Minuten. "
+                  "Hast du mehrere E-Mails bekommen, gilt nur der Code aus der neuesten."]
                  [:p "Wenn du keinen Code angefordert hast, kannst du diese E-Mail einfach ignorieren."]]])}))
 
 ;;; Tapes ----------------------------------------------------------------------

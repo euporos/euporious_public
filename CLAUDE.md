@@ -69,6 +69,7 @@ Code-only email sign-in through `com.biffweb/authenticate`; there are no sign-in
 
 - `POST /_biff/auth/send-code`, `/_biff/auth/verify-code`, `/_biff/auth/signout`. They run behind our site middleware, so they need the anti-forgery token (`lib/form` adds it).
 - Biff redirects to the site's `:biff.auth/signin-page` with `?sent-to=<email>` or `?error=invalid-email|captcha|send-failed|invalid-code`; the sign-in pages (`home.clj`, `family.clj`) render from those. A code allows three wrong attempts and works once.
+- `sites/wrap-signin-guards` sits around Biff's routes. Every new code replaces the previous one, and SMTP sometimes takes 20 s, so double clicks used to leave people with a dead code (2026-12-10, Susanne on the Ferienwohnung site). Now no new code is issued while one younger than `resend-pause-seconds` (2 min) is pending (`?error=already-sent`). Biff reports every verify failure as `invalid-code`; the guard tells apart `code-locked`, `code-expired`, `no-code`, and `invalid-code&left=n`. Pending codes are kept per address, not per site, so the pause applies only after the site's allowlist check.
 - Pending codes are stored through `biff.xtdb`'s key-value store (table `biff-xtdb-kv`), users in `user`.
 - `biff.authenticate` throws an `AssertionError` when asked to check a captcha without keys. `sites/wrap-captcha-setting` sets `:biff.auth/skip-captcha` for sites with `:recaptcha? false` and whenever the keys are missing (dev). The captcha is checked on `send-code` only.
 - Sign-out clears the whole session.

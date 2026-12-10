@@ -41,7 +41,12 @@
    "invalid-email" "Ungültige E-Mail-Adresse. Versuchen Sie es mit einer anderen Adresse."
    "send-failed"   (str "Wir konnten keine E-Mail an diese Adresse senden. "
                         "Falls das Problem weiterhin besteht, versuchen Sie eine andere Adresse.")
-   "invalid-code"  "Ungültiger oder abgelaufener Code. Fordern Sie bei Bedarf einen neuen an."
+   "invalid-code"  "Der Code stimmt nicht. Es gilt nur der Code aus der neuesten E-Mail."
+   "already-sent"  (str "Ein Code wurde gerade eben schon verschickt. Bitte nehmen Sie den Code "
+                        "aus dieser E-Mail; einen neuen gibt es nach zwei Minuten.")
+   "code-locked"   "Dreimal ein falscher Code – der Code ist gesperrt. Bitte fordern Sie einen neuen an."
+   "code-expired"  "Der Code ist abgelaufen. Bitte fordern Sie einen neuen an."
+   "no-code"       "Für diese Adresse gibt es keinen gültigen Code. Bitte fordern Sie einen neuen an."
    "not-signed-in" "Sie müssen angemeldet sein, um diese Seite anzusehen."})
 
 (defn- error-alert [{:keys [params]}]

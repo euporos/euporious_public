@@ -91,6 +91,81 @@
 
 (def max-failed-attempts 3)
 
+(def resend-pause-seconds
+  "A new code within this time of the last one is not sent: every new code
+  replaces the previous one, so a second click on a slow send (SMTP can take
+  20 s) used to leave people holding a mail with a dead code."
+  120)
+
+(defn- signin-record
+  "biff.authenticate's pending code for `email` (kv namespace :biff.auth/signin):
+  {:biff-auth-signin/created-at Instant, :biff-auth-signin/failed-attempts n, …}"
+  [ctx email]
+  (when-not (str/blank? email)
+    ((:biff.core/kv-get ctx) ctx :biff.auth/signin email)))
+
+(defn- seconds-since [^java.time.Instant t]
+  (.getSeconds (java.time.Duration/between t (java.time.Instant/now))))
+
+(defn- signin-redirect [signin-page query]
+  {:status  303
+   :headers {"location" (str signin-page "?"
+                             (str/join "&" (for [[k v] query]
+                                             (str (name k) "="
+                                                  (java.net.URLEncoder/encode (str v) "UTF-8")))))}})
+
+(defn wrap-signin-guards
+  "Around biff.authenticate's routes:
+
+  - send-code: while a code for the address is younger than
+    `resend-pause-seconds` and not locked, no new one is made; the code page
+    is shown again with error=already-sent.
+  - verify-code: Biff reports every failure as error=invalid-code. This
+    tells the cases apart: code-locked (three wrong attempts), code-expired,
+    no-code (none pending, e.g. already used), or invalid-code with
+    left=<attempts left>."
+  [handler {:keys [signin-page code-minutes email-valid?]}]
+  (fn [{:keys [uri params request-method] :as ctx}]
+    (let [email (some-> (:email params) str/trim str/lower-case)]
+      (cond
+        (not= :post request-method)
+        (handler ctx)
+
+        (str/ends-with? uri "/send-code")
+        (let [{:biff-auth-signin/keys [created-at failed-attempts]} (signin-record ctx email)]
+          ;; Pending codes are kept per address, not per site: check this
+          ;; site's allowlist first, so the pause never answers for another site.
+          (if (and created-at
+                   (email-valid? ctx email)
+                   (< (or failed-attempts 0) max-failed-attempts)
+                   (< (seconds-since created-at) resend-pause-seconds))
+            (signin-redirect signin-page {:error "already-sent" :sent-to email})
+            (handler ctx)))
+
+        (str/ends-with? uri "/verify-code")
+        (let [resp (handler ctx)]
+          (if-not (some-> (get-in resp [:headers "location"]) (str/includes? "error=invalid-code"))
+            resp
+            (let [{:biff-auth-signin/keys [created-at failed-attempts]} (signin-record ctx email)]
+              (signin-redirect
+               signin-page
+               (cond
+                 (nil? created-at)
+                 {:error "no-code" :sent-to email}
+
+                 (>= (seconds-since created-at) (* 60 code-minutes))
+                 {:error "code-expired" :sent-to email}
+
+                 (>= failed-attempts max-failed-attempts)
+                 {:error "code-locked" :sent-to email}
+
+                 :else
+                 {:error "invalid-code" :sent-to email
+                  :left (- max-failed-attempts failed-attempts)})))))
+
+        :else
+        (handler ctx)))))
+
 (defn auth-module
   "Sign-in by emailed code for one site (biff.authenticate's routes under
   /_biff/auth/); only allowlisted emails can sign in.
@@ -102,7 +177,9 @@
 
   The site renders its own sign-in page at :biff.auth/signin-page (default
   /signin): Biff redirects there with ?sent-to=<email> once the code is out,
-  and with ?error=invalid-email|captcha|send-failed|invalid-code. After
+  and with ?error=invalid-email|captcha|send-failed, and (from
+  `wrap-signin-guards`) already-sent, invalid-code (+ left=n), code-locked,
+  code-expired, no-code. After
   sign-in it redirects to :biff.auth/app-path (default /)."
   [{:keys [emails recaptcha? code-minutes] :or {recaptcha? true code-minutes 10} :as auth}]
   (let [options (merge biff.auth/recaptcha-config
@@ -122,7 +199,11 @@
                         (fn [ctx email]
                           (and (auth/email-valid? ctx email)
                                (contains? (allowed-emails ctx emails) email)))})]
-    {:routes [["" {:middleware [[wrap-captcha-setting recaptcha?]]}
+    {:routes [["" {:middleware [[wrap-captcha-setting recaptcha?]
+                                [wrap-signin-guards
+                                 {:signin-page  (:biff.auth/signin-page options)
+                                  :code-minutes code-minutes
+                                  :email-valid? (:biff.auth/email-valid? options)}]]}
                (biff.auth/routes options)]]}))
 
 (defn site-modules

@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [com.biffweb.xtdb :as biff.xtdb]
             [euporious.family :as family]
+            [euporious.fewo :as fewo]
             [euporious.settings :as settings]
             [euporious.site-client :refer [*ctx* client family-host last-code-for location
                                            ots-host request send-code sent session
@@ -14,6 +15,16 @@
             [ring.middleware.session.store :as session-store]))
 
 (use-fixtures :once with-system)
+
+(defn follow
+  "GETs the page a sign-in redirect points to."
+  [c resp]
+  (let [uri    (java.net.URI. (location resp))
+        params (into {} (for [kv (str/split (or (.getRawQuery uri) "") #"&")
+                              :let [[k v] (str/split kv #"=" 2)]
+                              :when (seq k)]
+                          [(keyword k) (java.net.URLDecoder/decode (or v "") "UTF-8")]))]
+    (request c :get (.getHost uri) (.getPath uri) :params params)))
 
 (deftest family-signin-test
   (let [c (client)]
@@ -36,7 +47,7 @@
       (let [code  (last-code-for "oma@example.de")
             wrong (if (= code "000000") "111111" "000000")
             resp  (verify-code c family-host "oma@example.de" wrong)]
-        (is (= (str "https://" family-host "/?error=invalid-code&sent-to=oma%40example.de")
+        (is (= (str "https://" family-host "/?error=invalid-code&sent-to=oma%40example.de&left=2")
                (location resp)))
         (is (nil? (:uid (session c))))))
     (testing "the right code signs a brand-new user in on the first attempt"
@@ -50,7 +61,10 @@
     (testing "a code works only once"
       (let [c2 (client)]
         (token c2 family-host "/")
-        (verify-code c2 family-host "oma@example.de" (last-code-for "oma@example.de"))
+        (let [resp (verify-code c2 family-host "oma@example.de" (last-code-for "oma@example.de"))]
+          (is (str/includes? (location resp) "error=no-code"))
+          (is (str/includes? (:body (follow c2 resp))
+                             "keinen gültigen Code")))
         (is (nil? (:uid (session c2))))))
     (testing "signing in again finds the existing user"
       (let [c2 (client)]
@@ -83,7 +97,7 @@
               (update record :biff-auth-signin/created-at
                       #(.minusSeconds ^java.time.Instant % (* 60 (inc family/code-minutes))))))
     (let [resp (verify-code c family-host email (last-code-for email))]
-      (is (str/includes? (location resp) "error=invalid-code"))
+      (is (str/includes? (location resp) "error=code-expired"))
       (is (nil? (:uid (session c)))))))
 
 (deftest failed-attempts-test
@@ -93,10 +107,48 @@
       (send-code c family-host email)
       (let [code  (last-code-for email)
             wrong (if (= code "000000") "111111" "000000")]
-        (dotimes [_ sites/max-failed-attempts]
-          (verify-code c family-host email wrong))
-        (verify-code c family-host email code)
-        (is (nil? (:uid (session c))))))))
+        (is (str/includes? (location (verify-code c family-host email wrong)) "left=2"))
+        (is (str/includes? (location (verify-code c family-host email wrong)) "left=1"))
+        (is (str/includes? (location (verify-code c family-host email wrong)) "error=code-locked"))
+        (let [resp (verify-code c family-host email code)]
+          (testing "and the page says the code is locked, not that it is wrong"
+            (is (str/includes? (location resp) "error=code-locked"))
+            (is (str/includes? (:body (follow c resp))
+                               "jetzt gesperrt"))))
+        (is (nil? (:uid (session c))))
+        (testing "a locked code does not hold back a new one"
+          (let [n (count @sent)]
+            (is (str/includes? (location (send-code c family-host email)) "/?sent-to="))
+            (is (= (inc n) (count @sent)))
+            (verify-code c family-host email (last-code-for email))
+            (is (uuid? (:uid (session c))))))))))
+
+(deftest resend-pause-test
+  (testing "a second request within two minutes sends no new code, the first stays valid"
+    (let [c     (client)
+          email "oma@example.de"
+          n     (count @sent)]
+      (send-code c family-host email)
+      (let [code (last-code-for email)
+            resp (send-code c family-host email)]
+        (is (= (str "https://" family-host "/?error=already-sent&sent-to=oma%40example.de")
+               (location resp)))
+        (is (= (inc n) (count @sent)) "only one mail")
+        (is (str/includes? (:body (follow c resp))
+                           "gerade eben schon einen Code"))
+        (testing "after the pause a new code is sent"
+          (let [{:biff.core/keys [kv-get kv-set]} *ctx*]
+            (kv-set *ctx* :biff.auth/signin email
+                    (update (kv-get *ctx* :biff.auth/signin email) :biff-auth-signin/created-at
+                            #(.minusSeconds ^java.time.Instant % (inc sites/resend-pause-seconds)))))
+          (is (str/includes? (location (send-code c family-host email)) "/?sent-to="))
+          (is (= (+ 2 n) (count @sent))))
+        (testing "the code mail says only the newest code counts"
+          (doseq [f [family/signin-code-email fewo/signin-code-email]]
+            (is (str/includes? (:text (f {:to email :code "123456"}))
+                               "nur der Code aus der neuesten"))))
+        ;; tests run in random order and share the node: leave no pending code
+        ((:biff.core/kv-set *ctx*) *ctx* :biff.auth/signin email nil)))))
 
 (deftest cross-site-session-test
   (let [c (client)]
