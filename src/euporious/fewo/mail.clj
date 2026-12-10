@@ -64,12 +64,12 @@
   [{:stay/keys [arrival departure]}]
   (str (fmt/short-date arrival) "–" (fmt/short-date departure) (.getYear departure)))
 
-(defn- details [stay & {:keys [requester?]}]
+(defn- details [stay & {:keys [requester? note?] :or {note? true}}]
   (str "Zeitraum:  " (fmt/span stay) "\n"
        "Personen:  " (:stay/guests stay) "\n"
        "Wer kommt: " (:stay/guest-names stay) "\n"
        (when requester? (str "Angefragt von: " (:stay/requester-name stay) "\n"))
-       (when-some [note (:stay/note stay)] (str "Notiz:     " note "\n"))))
+       (when-some [note (when note? (:stay/note stay))] (str "Notiz:     " note "\n"))))
 
 (defn- link-line [url]
   (when url (str "\nZum Aufenthalt:\n" url "\n")))
@@ -138,8 +138,9 @@
       {:subject (str "Storniert: Ferienwohnung " span)
        :text    (str (hi nil)
                      "der bestätigte Aufenthalt von " who " ist storniert"
-                     (when actor (str " (von " actor ")")) ":\n\n"
-                     (details stay)
+                     (when (and actor (not= actor who)) (str " (von " actor ")")) ":\n\n"
+                     ;; also goes to FEWO_NOTIFY: no family-internal note
+                     (details stay :note? false)
                      "\nDie Wohnung ist in diesem Zeitraum wieder frei.\n"
                      (link-line url)
                      footer)}

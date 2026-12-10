@@ -207,9 +207,9 @@ a.button:hover { filter: brightness(1.07); }
 
 /* Calendar ---------------------------------------------------------------- */
 
-.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; color: var(--muted); font-size: 0.92rem; margin: 0 0 1rem; }
-.legend .key { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: 0.25rem; margin-left: 0.6rem; border: 1px solid var(--line); }
-.legend .key:first-child { margin-left: 0; }
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 1.1rem; color: var(--muted); font-size: 0.92rem; margin: 0 0 1rem; }
+.legend .item { display: inline-flex; align-items: center; gap: 0.45rem; white-space: nowrap; }
+.legend .key { display: inline-block; width: 1.1rem; height: 1.1rem; border-radius: 0.25rem; border: 1px solid var(--line); }
 .legend .key.c { background: var(--booked); border-color: var(--booked); }
 .legend .key.r {
   background: repeating-linear-gradient(135deg,
@@ -263,8 +263,23 @@ table.cal { border-collapse: separate; border-spacing: 2px; width: 100%; table-l
     color-mix(in srgb, var(--requested) 38%, transparent) 0 3px,
     color-mix(in srgb, var(--requested) 12%, transparent) 3px 7px);
 }
+/* Whole days get one background instead of two triangles: no seam along the
+   diagonal. */
+.cal .am-c.pm-c > a { background: var(--booked); border-color: var(--booked); }
+.cal .am-r.pm-r > a {
+  background: repeating-linear-gradient(135deg,
+    color-mix(in srgb, var(--requested) 38%, transparent) 0 3px,
+    color-mix(in srgb, var(--requested) 12%, transparent) 3px 7px), var(--card);
+  border: 1.5px dashed var(--requested);
+}
+.cal .am-c.pm-c .half, .cal .am-r.pm-r .half { display: none; }
 .cal .am-c.pm-c .num { color: var(--booked-ink); font-weight: 600; }
-.cal .am-r.pm-r > a { border: 1.5px dashed var(--requested); }
+/* Readable numbers on the diagonal of half days. */
+.cal [class*="am-"] .num, .cal [class*="pm-"] .num {
+  text-shadow: 0 0 2px var(--card), 0 0 4px var(--card), 0 0 6px var(--card);
+  font-weight: 600;
+}
+.cal .am-c.pm-c .num { text-shadow: none; }
 .cal .day > a:hover { border-color: var(--accent); }
 
 .month-stays { list-style: none; margin: 0.45rem 0 0; padding: 0; font-size: 0.88rem; }

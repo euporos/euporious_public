@@ -68,4 +68,7 @@
       (is (not (str/includes? text "http")))))
   (is (str/includes? (:text (mail/render "declined" (assoc stay :stay/decision-note "Leider belegt") {}))
                      "Begründung: Leider belegt"))
-  (is (str/includes? (:text (mail/render "cancelled" stay {:actor "Mama"})) "storniert (von Mama)")))
+  (is (str/includes? (:text (mail/render "cancelled" stay {:actor "Mama"})) "storniert (von Mama)"))
+  (is (str/includes? (:text (mail/render "cancelled" stay {:actor "Ben"})) "von Ben ist storniert:"))
+  (is (not (str/includes? (:text (mail/render "cancelled" (assoc stay :stay/note "Hund") {})) "Hund"))
+      "the cancellation also goes to Sabine: no family-internal note"))

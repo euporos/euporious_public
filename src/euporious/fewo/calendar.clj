@@ -103,7 +103,9 @@
 
 (defn legend []
   [:p.legend
-   [:span.key.c] "bestätigt" [:span.key.r] "angefragt" [:span.key.x] "Wechseltag (halber Tag)"])
+   [:span.item [:span.key.c] "bestätigt"]
+   [:span.item [:span.key.r] "angefragt"]
+   [:span.item [:span.key.x] "Wechseltag (halber Tag)"]])
 
 (defn calendar
   "`months` months starting with the month of `today`."
