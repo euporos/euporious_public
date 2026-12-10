@@ -42,6 +42,10 @@
  ;; FEWO_COPY_ALL: get a copy of every notification mail (Susanne; Oliver
  ;; during the trial run).
  :fewo/copy-all  #biff/env FEWO_COPY_ALL
+ ;; The site's own mailbox (same SMTP host as SMTP_HOST). Unset -> the
+ ;; global SMTP_* account is used.
+ :fewo/smtp-user #biff/env FEWO_SMTP_USER
+ :fewo/smtp-pass #biff/secret FEWO_SMTP_PASS
 
  ;; Outgoing mail goes over plain SMTP through the own mail account (no
  ;; third-party service). Leave blank to print sign-in mails to the console.

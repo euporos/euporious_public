@@ -121,6 +121,19 @@
       (log/error e "SMTP send failed for" to)
       false)))
 
+(defn site-account
+  "`ctx` with the site's own mail account, when the site map has
+  :smtp {:user config-key :pass config-key} and both values are set: the
+  site then sends as that user (same SMTP host). Otherwise `ctx` unchanged,
+  i.e. the global SMTP_* account -- so a missing password never stops mail."
+  [ctx]
+  (let [{:keys [user pass]} (get-in ctx [:site :smtp])
+        user (some-> (get ctx user) not-empty)
+        pass (some-> (get ctx pass) force not-empty)]
+    (if (and user pass)
+      (assoc ctx :smtp/user user :smtp/pass (delay pass) :smtp/from user)
+      ctx)))
+
 (defn send-console [_ctx form-params]
   (println "AN:" (:to form-params))
   (println "BETREFF:" (:subject form-params))
@@ -136,7 +149,8 @@
   `template`). Goes over SMTP once host, user and password are configured;
   otherwise the mail is printed to the console (dev). Returns true on success."
   [ctx opts]
-  (let [form-params (if-some [template-key (:template opts)]
+  (let [ctx         (site-account ctx)
+        form-params (if-some [template-key (:template opts)]
                       (template ctx template-key opts)
                       opts)]
     (if (smtp-configured? ctx)

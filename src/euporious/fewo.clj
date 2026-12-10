@@ -816,6 +816,8 @@
                      ;; the sign-in page is the home page, see `home`
                      :biff.auth/signin-page "/"}
    :email-templates {:signin-code signin-code-email}
+   ;; own sender (FEWO_SMTP_USER/FEWO_SMTP_PASS), see euporious.email/site-account
+   :smtp            {:user :fewo/smtp-user :pass :fewo/smtp-pass}
    :on-error        on-error
    :headers         {"X-Robots-Tag"            "noindex, nofollow"
                      "Referrer-Policy"         "no-referrer"
