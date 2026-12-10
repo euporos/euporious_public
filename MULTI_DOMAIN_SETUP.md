@@ -11,6 +11,7 @@ the mechanism lives in `src/euporious/sites.clj`.
 | `:secrets`   | `ots.olivermotz.net` | `ots.localhost`              | `euporious.secrets/site`    |
 | `:decap`     | `poleshook.com`      | `decap.localhost`            | `euporious.decap-sites/site`|
 | `:family`    | `family.olivermotz.net` | `family.localhost`        | `euporious.family/site`     |
+| `:fewo`      | `family.bickels-ferienwohnungen.de` | `fewo.localhost` | `euporious.fewo/site`  |
 
 Any other host gets a 404.
 
@@ -34,7 +35,10 @@ Any other host gets a 404.
    More optional keys (see `euporious.sites`): `:name` (sender name in sign-in
    mails), `:email-templates` (own sign-in mails), `:on-error` (own 404/500
    pages), and in `:auth`: `:emails :some/config-key` (allowlist from a
-   config.env value; needs a service restart when changed), `:recaptcha? false`, `:code-minutes 10`.
+   config.env value; needs a service restart when changed) or `:emails f`
+   (a function of ctx returning the set, for a site with its own config
+   format — `euporious.fewo` parses `Name <email>` entries this way),
+   `:recaptcha? false`, `:code-minutes 10`.
    `euporious.family/site` uses all of them.
 
    Nothing is shared implicitly: add `legal/module` (Impressum/Datenschutz,
