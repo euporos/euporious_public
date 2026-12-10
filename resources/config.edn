@@ -39,6 +39,9 @@
  :fewo/emails    #biff/env FEWO_EMAILS
  :fewo/approvers #biff/env FEWO_APPROVERS
  :fewo/notify    #biff/env FEWO_NOTIFY
+ ;; FEWO_COPY_ALL: get a copy of every notification mail (Susanne; Oliver
+ ;; during the trial run).
+ :fewo/copy-all  #biff/env FEWO_COPY_ALL
 
  ;; Outgoing mail goes over plain SMTP through the own mail account (no
  ;; third-party service). Leave blank to print sign-in mails to the console.

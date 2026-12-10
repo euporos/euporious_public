@@ -72,3 +72,42 @@
   (is (str/includes? (:text (mail/render "cancelled" stay {:actor "Ben"})) "von Ben ist storniert:"))
   (is (not (str/includes? (:text (mail/render "cancelled" (assoc stay :stay/note "Hund") {})) "Hund"))
       "the cancellation also goes to Sabine: no family-internal note"))
+
+(def events [:requested :confirmed :declined :withdrawn :cancelled])
+
+(deftest copy-all-test
+  (testing "trial run: Susanne and Oliver approve, Oliver stands in for Sabine,
+            both get everything -- once per event, also for their own actions"
+    (let [cfg {:approvers #{"susanne@example.com" "oliver@example.com"}
+               :notify    ["oliver@example.com"]
+               :copy-all  ["susanne@example.com" "oliver@example.com"]}]
+      (doseq [event events
+              actor ["susanne@example.com" "oliver@example.com" "ben@example.com"]]
+        (let [tos (map second (mail/plan event stay cfg actor))]
+          (is (= tos (distinct tos)) "never the same address twice")
+          (is (contains? (set tos) "susanne@example.com") [event actor])
+          (is (contains? (set tos) "oliver@example.com") [event actor])))
+      (testing "the copy is the neutral text, not the one addressed to the requester"
+        (is (= [["confirmed" "ben@example.com"] ["confirmed-notify" "oliver@example.com"]
+                ["copy-confirmed" "susanne@example.com"]]
+               (mail/plan :confirmed stay cfg "susanne@example.com"))))))
+  (testing "after the trial: Sabine only hears about confirmations and cancellations"
+    (let [cfg {:approvers #{"susanne@example.com" "oliver@example.com"}
+               :notify    ["sabine@example.com"]
+               :copy-all  ["susanne@example.com"]}]
+      (doseq [event events
+              actor ["susanne@example.com" "oliver@example.com" "ben@example.com"]]
+        (let [tos (set (map second (mail/plan event stay cfg actor)))]
+          (is (contains? tos "susanne@example.com") [event actor])
+          (is (= (contains? #{:confirmed :cancelled} event) (contains? tos "sabine@example.com"))
+              [event actor]))))))
+
+(deftest copy-texts-test
+  (let [s (assoc stay :stay/decision-note "Passt!")]
+    (is (str/includes? (:text (mail/render "copy-confirmed" s {:actor "Susanne" :url "u"}))
+                       "der Aufenthalt von Ben ist bestätigt (von Susanne)"))
+    (is (str/includes? (:text (mail/render "copy-declined" s {:actor "Oliver"}))
+                       "Begründung: Passt!"))
+    (is (= (mail/render "request" stay {:url "u"}) (mail/render "copy-requested" stay {:url "u"})))
+    (doseq [kind (keys mail/kind-label)]
+      (is (string? (:subject (mail/render kind stay {}))) kind))))

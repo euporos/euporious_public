@@ -99,3 +99,9 @@
           (is (= 303 (:status resp)))
           (is (= "/anfrage" (get-in resp [:headers "location"])))
           (is (= {:uid 1} (:session resp))))))))
+
+(deftest copy-all-config-test
+  (is (= ["susanne@example.com" "oliver@example.com"]
+         (:copy-all (config/parse {:emails "susanne@example.com"
+                                   :copy-all "Susanne <Susanne@example.com>, oliver@example.com"}))))
+  (is (= [] (:copy-all (config/parse {})))))

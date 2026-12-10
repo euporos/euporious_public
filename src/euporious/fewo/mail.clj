@@ -10,9 +10,13 @@
     cancelled         confirmed stay cancelled -> FEWO_NOTIFY, approvers, requester
     withdrawn         pending request withdrawn -> approvers
 
+    copy-<event>      a copy of every event    -> FEWO_COPY_ALL
+
   Nobody gets a mail about their own action (the actor is left out), except
-  the FEWO_NOTIFY recipients: they are told about every confirmation and
-  cancellation, whoever made it."
+  the FEWO_NOTIFY recipients (told about every confirmation and cancellation,
+  whoever made it) and FEWO_COPY_ALL (told about everything). Each address
+  gets at most one mail per event; FEWO_NOTIFY never gets requests,
+  declines or withdrawals."
   (:require [clojure.string :as str]
             [euporious.fewo.fmt :as fmt]))
 
@@ -20,7 +24,7 @@
   "[[kind to] ...] for an `event` (:requested :confirmed :declined :withdrawn
   :cancelled) on `stay`. `cfg` is the parsed site config, `actor` the address
   of whoever caused the event."
-  [event stay {:keys [approvers notify]} actor]
+  [event stay {:keys [approvers notify copy-all]} actor]
   (let [requester (some-> (:stay/requester-email stay) not-empty)
         approvers (sort approvers)
         others    (fn [tos] (remove #(= actor %) tos))
@@ -32,9 +36,11 @@
                     :withdrawn (for [to (others approvers)] ["withdrawn" to])
                     :cancelled (for [to (concat notify
                                                 (others (concat approvers (when requester [requester]))))]
-                                 ["cancelled" to]))]
-    ;; one mail per address, first kind wins (notify before approver/requester)
-    (->> mails
+                                 ["cancelled" to]))
+        copies    (for [to copy-all] [(str "copy-" (name event)) to])]
+    ;; one mail per address, first kind wins (notify before approver/requester
+    ;; before copy)
+    (->> (concat mails copies)
          (reduce (fn [[seen acc] [_ to :as m]]
                    (if (seen to) [seen acc] [(conj seen to) (conj acc m)]))
                  [#{} []])
@@ -55,7 +61,12 @@
    "confirmed-notify" "Belegungsmeldung"
    "declined"         "Ablehnung"
    "cancelled"        "Stornierung"
-   "withdrawn"        "Rücknahme der Anfrage"})
+   "withdrawn"        "Rücknahme der Anfrage"
+   "copy-requested"   "Kopie: neue Anfrage"
+   "copy-confirmed"   "Kopie: Bestätigung"
+   "copy-declined"    "Kopie: Ablehnung"
+   "copy-withdrawn"   "Kopie: Rücknahme"
+   "copy-cancelled"   "Kopie: Stornierung"})
 
 ;;; Texts ------------------------------------------------------------------------
 
@@ -82,7 +93,7 @@
     :url       absolute link to the stay page (nil for recipients without login)
     :overlaps  pending requests overlapping the stay (for `request`)
     :actor     name of who cancelled or withdrew"
-  [kind stay {:keys [url overlaps actor]}]
+  [kind stay {:keys [url overlaps actor] :as opts}]
   (let [who  (:stay/requester-name stay)
         span (subject-span stay)
         hi   (fn [name] (str "Hallo" (when name (str " " name)) ",\n\n"))]
@@ -142,6 +153,35 @@
                      ;; also goes to FEWO_NOTIFY: no family-internal note
                      (details stay :note? false)
                      "\nDie Wohnung ist in diesem Zeitraum wieder frei.\n"
+                     (link-line url)
+                     footer)}
+
+      ;; Copies (FEWO_COPY_ALL): requests, withdrawals and cancellations read
+      ;; the same for everyone; confirmations and declines get a neutral text
+      ;; instead of the one addressed to the requester.
+      "copy-requested" (render "request" stay opts)
+      "copy-withdrawn" (render "withdrawn" stay opts)
+      "copy-cancelled" (render "cancelled" stay opts)
+
+      "copy-confirmed"
+      {:subject (str "Bestätigt: " who ", " span)
+       :text    (str (hi nil)
+                     "der Aufenthalt von " who " ist bestätigt"
+                     (when actor (str " (von " actor ")")) ":\n\n"
+                     (details stay)
+                     (when-some [note (:stay/decision-note stay)]
+                       (str "\nNachricht dazu: " note "\n"))
+                     (link-line url)
+                     footer)}
+
+      "copy-declined"
+      {:subject (str "Abgelehnt: Anfrage " who ", " span)
+       :text    (str (hi nil)
+                     "die Anfrage von " who " ist abgelehnt"
+                     (when actor (str " (von " actor ")")) ":\n\n"
+                     (details stay)
+                     (when-some [note (:stay/decision-note stay)]
+                       (str "\nBegründung: " note "\n"))
                      (link-line url)
                      footer)}
 

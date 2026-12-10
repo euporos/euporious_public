@@ -499,7 +499,7 @@
       (send-mails! ctx stay (mail/plan event stay cfg (:email user)) :actor (:name user)))
     (doseq [{:keys [xt/id]} declined
             :let [stay (get-stay ctx id)]]
-      (send-mails! ctx stay (mail/plan :declined stay cfg (:email user))))))
+      (send-mails! ctx stay (mail/plan :declined stay cfg (:email user)) :actor (:name user)))))
 
 (defn after-create! [ctx stay declined]
   (if (= "confirmed" (:stay/status stay))
@@ -760,8 +760,7 @@
     (fn [stay roles]
       (if-not (contains? roles :approver)
         (forbidden ctx)
-        (let [actor   (when (= "cancelled" (:stay/status stay))
-                        (user-name ctx (:stay/cancelled-by stay)))
+        (let [actor   (user-name ctx (or (:stay/cancelled-by stay) (:stay/decided-by stay)))
               entries (send-mails! ctx stay (mail/failed stay) :actor actor)]
           (back-to stay (if (every? :ok entries) "ok=gesendet" "error=mail")))))))
 

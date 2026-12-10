@@ -4,7 +4,9 @@
 
     FEWO_EMAILS     allowlist, comma-separated; `Name <email>` or a plain address
     FEWO_APPROVERS  who may confirm/decline; must also be in FEWO_EMAILS
-    FEWO_NOTIFY     who learns about confirmed/cancelled stays (no login)"
+    FEWO_NOTIFY     who learns about confirmed/cancelled stays (no login)
+    FEWO_COPY_ALL   who gets a copy of every notification mail, also about
+                    their own actions (one mail per address and event)"
   (:require [clojure.string :as str]
             [clojure.tools.logging :as log]))
 
@@ -42,9 +44,10 @@
 
     :members    {email display-name} — who may sign in
     :approvers  set of emails that are approvers *and* members
-    :notify     vector of emails (Sabine)
+    :notify     vector of emails (Sabine), :notify-names their display names
+    :copy-all   vector of emails that get a copy of every notification mail
     :problems   human-readable configuration errors"
-  [{:keys [emails approvers notify]}]
+  [{:keys [emails approvers notify copy-all]}]
   (let [members    (into {} (map (juxt :email display-name)) (parse-entries emails))
         approvers* (into #{} (map :email) (parse-entries approvers))
         notify*    (parse-entries notify)
@@ -54,6 +57,7 @@
      :approvers (into #{} (filter members) approvers*)
      :notify    notify
      :notify-names (into [] (comp (map display-name) (distinct)) notify*)
+     :copy-all  (into [] (comp (map :email) (distinct)) (parse-entries copy-all))
      :problems  (cond-> []
                   (empty? members)
                   (conj "FEWO_EMAILS ist leer: niemand kann sich anmelden.")
@@ -83,7 +87,8 @@
   [ctx]
   (let [raw {:emails    (:fewo/emails ctx)
              :approvers (:fewo/approvers ctx)
-             :notify    (:fewo/notify ctx)}
+             :notify    (:fewo/notify ctx)
+             :copy-all  (:fewo/copy-all ctx)}
         cfg (parse raw)]
     (log-problems! raw (:problems cfg))
     cfg))
