@@ -47,11 +47,13 @@
   [{:keys [emails approvers notify]}]
   (let [members    (into {} (map (juxt :email display-name)) (parse-entries emails))
         approvers* (into #{} (map :email) (parse-entries approvers))
-        notify     (into [] (comp (map :email) (distinct)) (parse-entries notify))
+        notify*    (parse-entries notify)
+        notify     (into [] (comp (map :email) (distinct)) notify*)
         missing    (remove members approvers*)]
     {:members   members
      :approvers (into #{} (filter members) approvers*)
      :notify    notify
+     :notify-names (into [] (comp (map display-name) (distinct)) notify*)
      :problems  (cond-> []
                   (empty? members)
                   (conj "FEWO_EMAILS ist leer: niemand kann sich anmelden.")

@@ -271,3 +271,47 @@
         (is (str/ends-with? (location (act mama id "erneut-senden")) "?ok=gesendet"))
         (is (= [["sabine@example.com"]] (map (comp vector first) (mails-since n))))
         (is (= [] (euporious.fewo.mail/failed (stay id))))))))
+
+(deftest withdraw-and-cancel-test
+  (let [ben  (member "ben@example.com")
+        anna (member "anna@example.com")
+        mama (member "mama@example.com")
+        req  #(stay-id (submit ben {:arrival (day %1) :departure (day %2) :guests "2"
+                                    :guest-names "Ben"}))]
+    (testing "only the requester and approvers may withdraw"
+      (let [id (req 900 902)]
+        (is (= 403 (:status (act anna id "stornieren"))))
+        (is (not (str/includes? (:body (request anna :get fewo-host (str "/aufenthalt/" id)))
+                                "zurückziehen")))
+        (let [n (count @sent)]
+          (is (str/ends-with? (location (act ben id "stornieren")) "?ok=zurueckgezogen"))
+          (is (= "cancelled" (:stay/status (stay id))))
+          (testing "withdrawing a pending request tells the approvers"
+            (is (= #{"mama@example.com" "oliver@example.com"} (set (map first (mails-since n)))))
+            (is (every? #(str/starts-with? (second %) "Zurückgezogen") (mails-since n)))))
+        (testing "cancelled is final and gone from the calendar"
+          (is (= 403 (:status (act mama id "bestaetigen"))))
+          (is (= 403 (:status (act ben id "stornieren"))))
+          (is (str/includes? (:body (request ben :get fewo-host (str "/aufenthalt/" id)))
+                             "zurückgezogen")))))
+    (testing "cancelling a confirmed stay notifies Sabine, the approvers and the requester"
+      (let [id (req 910 914)]
+        (act mama id "bestaetigen")
+        (let [n (count @sent)]
+          (is (str/ends-with? (location (act ben id "stornieren")) "?ok=storniert"))
+          (is (= "cancelled" (:stay/status (stay id))))
+          (is (= (:uid (session ben)) (:stay/cancelled-by (stay id))))
+          (is (= #{"sabine@example.com" "mama@example.com" "oliver@example.com"}
+                 (set (map first (mails-since n)))))
+          (is (every? #(str/starts-with? (second %) "Storniert") (mails-since n))))
+        (testing "the dates are free again"
+          (is (= 303 (:status (submit anna {:arrival (day 910) :departure (day 914) :guests "1"
+                                            :guest-names "Anna"})))))))
+    (testing "an approver can cancel someone else's confirmed stay"
+      (let [id (req 920 921)]
+        (act mama id "bestaetigen")
+        (let [n (count @sent)]
+          (act mama id "stornieren")
+          (is (= "cancelled" (:stay/status (stay id))))
+          (is (= #{"sabine@example.com" "oliver@example.com" "ben@example.com"}
+                 (set (map first (mails-since n))))))))))

@@ -587,14 +587,35 @@
            [:button.secondary {:type "submit"} "Noch einmal senden"])
          [:p "Die Freigabe sieht das hier auch und kann sie noch einmal senden."])])))
 
+(defn cancel-panel
+  "Withdraw a pending request, or cancel a confirmed stay. There is no edit: a
+  date change is a cancellation plus a new request."
+  [ctx stay actions]
+  (let [withdraw? (contains? actions :withdraw)
+        notified  (str/join ", " (:notify-names (config/from-ctx ctx)))]
+    [:section.panel
+     [:h2 (if withdraw? "Anfrage zurückziehen" "Aufenthalt stornieren")]
+     [:p.hint (if withdraw?
+                "Die Freigabe bekommt Bescheid."
+                (str "Die Freigabe, die anfragende Person"
+                     (when (seq notified) (str " und " notified)) " bekommen Bescheid."))
+      " Andere Daten? Dann " (if withdraw? "zieh die Anfrage zurück" "storniere den Aufenthalt")
+      " und stell eine " [:a {:href "/anfrage"} "neue Anfrage"] "."]
+     (form {:action (str (stay-url stay) "/stornieren")}
+       [:div.buttons
+        [:button.danger {:type "submit"}
+         (if withdraw? "Anfrage zurückziehen" "Aufenthalt stornieren")]])]))
+
 (defn stay-actions
   "The action forms the signed-in user may use on `stay`."
-  [_ctx stay roles stays]
+  [ctx stay roles stays]
   (let [actions (rules/actions stay roles)]
     [:<>
      (failed-mails-panel stay roles)
      (when (some #{:confirm :decline} actions)
-       (approver-panel stay stays))]))
+       (approver-panel stay stays))
+     (when (some #{:withdraw :cancel} actions)
+       (cancel-panel ctx stay actions))]))
 
 (defn stay-page [{:keys [fewo/user path-params params] :as ctx}]
   (if-some [stay (get-stay ctx (:id path-params))]
@@ -720,6 +741,20 @@
               (back-to stay "ok=abgelehnt"))
           (back-to stay "error=conflict"))))))
 
+(defn cancel
+  "Withdraws a pending request or cancels a confirmed stay (requester or
+  approver)."
+  [{:keys [fewo/user] :as ctx}]
+  (with-stay ctx
+    (fn [stay roles]
+      (if-not (rules/may-transition? stay "cancelled" roles)
+        (forbidden ctx)
+        (let [withdraw? (= "requested" (:stay/status stay))]
+          (if (= :ok (set-status! ctx stay "cancelled" user nil))
+            (do (after-decision! ctx (if withdraw? :withdrawn :cancelled) stay nil)
+                (back-to stay (if withdraw? "ok=zurueckgezogen" "ok=storniert")))
+            (back-to stay "error=conflict")))))))
+
 (defn resend [ctx]
   (with-stay ctx
     (fn [stay roles]
@@ -755,6 +790,7 @@
              ["/aufenthalt/:id" {:get stay-page}]
              ["/aufenthalt/:id/bestaetigen" {:post confirm}]
              ["/aufenthalt/:id/ablehnen"    {:post decline}]
+             ["/aufenthalt/:id/stornieren"  {:post cancel}]
              ["/aufenthalt/:id/erneut-senden" {:post resend}]]]})
 
 (defn allowed-emails
