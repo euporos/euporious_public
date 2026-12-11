@@ -16,7 +16,7 @@
 (def cookie-secret "AAAAAAAAAAAAAAAAAAAAAA==")
 (def store (cookie/cookie-store {:key (.decode (Base64/getDecoder) ^String cookie-secret)}))
 
-(def family-host "family.olivermotz.net")
+(def family-host "unsere-videos.de")
 (def ots-host "ots.olivermotz.net")
 (def fewo-host "family.bickels-ferienwohnungen.de")
 

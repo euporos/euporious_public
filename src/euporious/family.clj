@@ -1,5 +1,5 @@
 (ns euporious.family
-  "Private family video site (family.olivermotz.net).
+  "Private family video site (unsere-videos.de).
 
   The digitised VHS tapes as one MP4 per tape (AV1 + Opus, remuxed from the
   archive encode, see projects/familienvideos). Tapes and chapters come from
@@ -448,7 +448,10 @@
 (def site
   {:id              :family
    :name            site-name
-   :hosts           #{"family.olivermotz.net"}
+   :hosts           #{"unsere-videos.de"
+                     ;; nginx answers this one with a 301 to unsere-videos.de;
+                     ;; kept here so the domain switch works in either deploy order
+                     "family.olivermotz.net"}
    :dev-hosts       #{"family.localhost"}
    :modules         [module]
    :auth            {:emails                :family/emails

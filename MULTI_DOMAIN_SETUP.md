@@ -10,7 +10,7 @@ the mechanism lives in `src/euporious/sites.clj`.
 | `:tv-archiv` | `tobys-archiv.de`    | `tv.localhost`, `localhost`  | `euporious.tv-archiv/site`  |
 | `:secrets`   | `ots.olivermotz.net` | `ots.localhost`              | `euporious.secrets/site`    |
 | `:decap`     | `poleshook.com`      | `decap.localhost`            | `euporious.decap-sites/site`|
-| `:family`    | `family.olivermotz.net` | `family.localhost`        | `euporious.family/site`     |
+| `:family`    | `unsere-videos.de`   | `family.localhost`           | `euporious.family/site`     |
 | `:fewo`      | `family.bickels-ferienwohnungen.de` | `fewo.localhost` | `euporious.fewo/site`  |
 
 Any other host gets a 404.
